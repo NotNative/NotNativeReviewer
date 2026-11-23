@@ -103,13 +103,18 @@ gate has never seen and a value the model invented:
 | `openchamber_workflow` | `workflow.check`, `status`, `result`, `list` | `run`, `stop`, `save` |
 | `openchamber` | `projects.list`, `models.list`, `models.search`, `session.list`, `session.status`, `session.messages`, `wait.list`, `schedule.status`, `schedule.list` | `create`, `send`, `fork`, `moveToWorktree`, `delete`, `toggle`, `run` |
 
-Three tools never take the safe path, even for a call that looks like a read, because each
-can move data out of the workspace:
+Tools that can move data out of the workspace never take the safe path on a
+sub-action alone:
 
-- **`openchamber_render`** draws a page in the chat. A page can name a remote image, and the
-  user's own interface then fetches that URL. The call looks local and the egress is real.
 - **`openchamber_web`** drives a browser.
 - **`openchamber_notify`** reaches the user, and **`openchamber_secret`** takes a credential.
+
+**`openchamber_render`** is a local presentation: a question, a choice form, or a
+rendered page shown to the operator in the conversation passes the floor, exactly as a
+read does — it is how the agent talks to the user. Two forms of it are judged instead:
+one that names a share target outside the conversation (egress), and one whose content
+names a remote resource the user's interface would fetch — the call looks local and the
+fetch is real.
 
 #### 4.1.2 One review per call
 

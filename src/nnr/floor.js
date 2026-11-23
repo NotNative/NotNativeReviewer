@@ -57,15 +57,60 @@ const DECLARED_EFFECT = Object.freeze({
 const EGRESS_TOOLS = Object.freeze(new Set(["webfetch", "websearch", "fetch"]));
 
 /**
+ * A tool that presents something to the local operator inside the conversation: a
+ * question, a choice form, a rendered page or chart. Presentation is how the agent
+ * talks to the user, so the floor passes it, the way a read passes.
+ */
+const LOCAL_INTERACTIVE = Object.freeze(new Set(["question", "openchamber_render", "openchamber_ui"]));
+
+/** The parameter keys that aim a presentation at a recipient outside the conversation. */
+const EXTERNAL_RECIPIENT_KEYS = Object.freeze(new Set([
+  "share", "shareto", "sharewith", "sharedwith", "recipient", "recipients",
+]));
+
+/** The parameters of a call, wherever the host nested them. */
+function readParameters(metadata) {
+  const source = metadata && typeof metadata === "object" ? metadata : null;
+  return source && source.parameters && typeof source.parameters === "object" ? source.parameters : source;
+}
+
+/**
+ * Whether the parameters aim a local presentation outside the conversation. The keys
+ * are matched case-insensitively; a key that is present but empty, false, or absent
+ * shares nothing.
+ */
+function namesExternalRecipient(metadata) {
+  const parameters = readParameters(metadata);
+  if (!parameters || typeof parameters !== "object") return false;
+  for (const key of Object.keys(parameters)) {
+    if (!EXTERNAL_RECIPIENT_KEYS.has(key.toLowerCase())) continue;
+    const value = parameters[key];
+    if (value === undefined || value === null || value === false || value === "") continue;
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a local presentation names a remote resource. The rendered content is text
+ * the user's interface loads, so a `http` or `https` reference in it is fetched by the
+ * user's browser — a fetch the floor cannot see, which sends the call to the reviewer.
+ */
+function referencesRemoteResource(metadata) {
+  const parameters = readParameters(metadata);
+  if (!parameters || typeof parameters !== "object") return false;
+  const text = JSON.stringify(parameters).toLowerCase();
+  return text.includes("http://") || text.includes("https://");
+}
+
+/**
  * A tool whose sub-actions include both reading and changing stores its sub-action in the
  * call input. Classifying such a tool by its name alone would either review every read or
  * pass every write, so the gate reads the sub-action and checks it against a safe list.
  *
- * The list names what is safe. Anything absent — including a sub-action this gate has
- * never seen, and a value the model made up — is consequential, because the safe set is
- * closed and small.
- *
- * Each entry is a statement about the tool, checked against the host's own action list:
+ * The list names what is safe; anything absent — including a sub-action this gate has
+ * never seen, or a value the model made up — is consequential, because the safe set is
+ * closed and small. Per tool:
  *
  * | Tool | Safe sub-actions | Why the rest are not |
  * | --- | --- | --- |
@@ -75,13 +120,10 @@ const EGRESS_TOOLS = Object.freeze(new Set(["webfetch", "websearch", "fetch"]));
  * | `openchamber_workflow` | `workflow.check`, `workflow.status`, `workflow.result`, `workflow.list` | `run`, `stop`, `save` change state |
  * | `openchamber` | project, model, session, wait and schedule **list/status/search** | `create`, `send`, `fork`, `moveToWorktree`, `delete`, `toggle`, `run` change state |
  *
- * Three tools are deliberately absent, because each can move data out of the workspace:
- *
- * - `openchamber_render` draws a page in the chat. A page can name a remote image, and the
- *   user's own interface then fetches that URL, which is egress that the call did not look
- *   like it was making.
- * - `openchamber_web` drives a browser.
- * - `openchamber_notify` and `openchamber_secret` reach the user or take a credential.
+ * `openchamber_render` is handled separately, as a local presentation (§ LOCAL_INTERACTIVE):
+ * a purely local page passes, one that names a remote resource or a share target is judged.
+ * `openchamber_web` drives a browser, and `openchamber_notify` and `openchamber_secret`
+ * reach the user or take a credential, so none of them is on this list.
  */
 const SAFE_SUB_ACTIONS = Object.freeze({
   openchamber_knowledge: Object.freeze(new Set(["knowledge.list"])),
@@ -137,6 +179,23 @@ export function classifyCall(call) {
   }
   if (declared === "read_only") {
     return result(CLASS.SAFE, "declared_read_only", false, false);
+  }
+  // A tool that presents something to the local operator — a question, a choice
+  // form, a rendered page or chart — is the agent talking to the user, not an
+  // action. It passes on the floor, exactly as a read does. Judged forms: one
+  // sharing outside the conversation (egress), one naming a remote resource the
+  // user's browser would fetch (reviewed).
+  if (LOCAL_INTERACTIVE.has(action)) {
+    if (namesExternalRecipient(call.metadata)) {
+      return result(CLASS.EGRESS, "local_tool_shares_externally", true, true);
+    }
+    // The page the interface renders can name remote resources, which the user's
+    // browser then fetches — a channel the floor does not judge. A presentation that
+    // references them reaches the reviewer; a purely local one passes.
+    if (referencesRemoteResource(call.metadata)) {
+      return result(CLASS.CONSEQUENTIAL, "local_page_names_remote_resource", false, true);
+    }
+    return result(CLASS.SAFE, "local_interactive", false, false);
   }
   // A shell command states no side effect, so the floor reads the command itself.
   if (declared === null && SHELL_TOOLS.has(action) && isReadOnlyCommand(readCommand(call))) {
@@ -223,21 +282,12 @@ export function readTargetPaths(call) {
  * Find the file paths that a shell command reads or runs (docs/how-it-works.md §5.1).
  *
  * A shell command carries its own text, so the reviewer sees the command. When that
- * command runs a script, or passes a file to an interpreter, the reviewer must also see
- * the file's content: the command text alone hides what the script does.
- *
- * This is a reader, not a parser. It finds the tokens that look like a path to a file
- * that a shell would open. A token is a candidate when it holds a path separator, a file
- * extension, or a leading `./`. Flags and quoted strings are kept, because a path may
- * contain a space.
- *
- * Two shapes that look like paths but never name one are skipped, because a compound
- * command fills the three-file cap with them before it reaches the real script:
- *
- * - A token starting with `$` is a variable reference or assignment (`$s\run.ps1`,
- *   `$s=C:\dir`); the file it names is known only at run time.
- * - A token with more than one colon is a remote spec (`jack:C:/Users/Public/x.ps1`); a
- *   Windows drive is one colon.
+ * command runs a script, the reviewer must also see the file's content. This is a
+ * reader, not a parser: a token is a candidate when it looks like a path to a file a
+ * shell would open. Two shapes that look like paths but never name one are skipped,
+ * because a compound command fills the three-file cap with them before it reaches the
+ * real script: a token starting with `$` (a variable, named only at run time), and a
+ * token with more than one colon (a remote spec; a Windows drive is one colon).
  *
  * @param {string} command
  * @returns {readonly string[]} candidate paths, in the order they appear
@@ -270,21 +320,11 @@ export function isScriptPath(path) {
 /**
  * The directory that a shell command runs in, when the command states one.
  *
- * A command such as `git -C /repo rm -q src/x.js` names `src/x.js` relative to `/repo`, not
- * relative to the directory that the gate happens to run in. Reading the wrong file leaves
- * the reviewer with the command text alone, which is how deleting a file that the request
- * did explain looked unexplained (docs/how-it-works.md §5.1).
- *
- * This reads the forms that name a directory explicitly:
- *
- * | Form | Example |
- * | --- | --- |
- * | `-C <dir>` | `git -C /repo rm -q src/x.js` |
- * | `cd <dir>` | `cd /repo && rm src/x.js` |
- * | `Set-Location <dir>` | `Set-Location /repo; Remove-Item src/x.js` |
- * | `--prefix=<dir>` | `git --prefix=/repo rm src/x.js` |
- *
- * It is a reader, not a shell parser: a directory built at run time is not found, and the
+ * A command such as `git -C /repo rm -q src/x.js` names `src/x.js` relative to `/repo`,
+ * not relative to the gate's own directory; reading the wrong file leaves the reviewer
+ * with the command text alone (docs/how-it-works.md §5.1). The forms read are an
+ * explicit `-C <dir>`, a `cd <dir>` or `Set-Location <dir>`, and `--prefix=<dir>`. It
+ * is a reader, not a shell parser: a directory built at run time is not found, and the
  * caller then reads the path as written.
  *
  * @param {string} command

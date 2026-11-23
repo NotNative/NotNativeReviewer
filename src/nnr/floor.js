@@ -297,7 +297,7 @@ export function readScriptPaths(command) {
   const paths = [];
   const consider = (token) => {
     if (token === "" || token.startsWith("-") || token.startsWith("$")) return;
-    // A remote spec (`jack:C:/Users/Public/x.ps1`) is two colons; a Windows drive is one.
+    // A remote spec (`host:C:/Users/Public/x.ps1`) is two colons; a Windows drive is one.
     if ((token.match(/:/g) || []).length > 1) return;
     if (looksLikePath(token) && !paths.includes(token)) paths.push(token);
   };

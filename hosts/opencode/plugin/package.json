@@ -27,6 +27,7 @@
     "nnr/questions.js",
     "nnr/read-grammar.js",
     "nnr/reviewer.js",
+    "nnr/script-refs.js",
     "nnr/settings.js",
     "nnr/state.js",
     "nnr/telemetry.js",

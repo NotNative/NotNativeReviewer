@@ -159,7 +159,9 @@ decision.applied        reason=catastrophic_command
 evaluate.end
 ```
 
-The same shape covers a command that would run a script the gate could not read:
+The same shape covers a command that would run a script the gate cannot see — one that
+exists but could not be read, or one the command runs on another host with no local copy. A
+file the command only names is never in that set (§4.4, §5.1):
 
 ```
 evaluate.start

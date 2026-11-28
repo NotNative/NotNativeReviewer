@@ -60,6 +60,10 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 
+# The data home rule, shared with uninstall.ps1: where the audit trail lives, and what
+# may delete it (docs/telemetry.md §5).
+. (Join-Path $RepoRoot 'nnr-datahome.ps1')
+
 function Fail([string]$Message) {
     Write-Host "error: $Message" -ForegroundColor Red
     exit 1
@@ -264,17 +268,12 @@ function Stage-SourceFiles([string]$StagingDir, $SourceFiles) {
     return $SourceFiles.Count
 }
 
-# The central NNR home: one directory that holds the packages the hosts attach to,
-# so an update of the core reaches every attached host at its next restart. Each
-# host's audit log and reload state live under it, keyed by host, because no two
-# live hosts may ever share one state file.
-function Get-NNRHome {
-    $base = $env:LOCALAPPDATA
-    if ([string]::IsNullOrWhiteSpace($base)) {
-        Fail "cannot resolve the install home: LOCALAPPDATA is not set"
-    }
-    return (Join-Path $base 'notnativereviewer')
-}
+# The central NNR home: one directory that holds the packages the hosts attach to, so an
+# update of the core reaches every attached host at its next restart. Each host's audit
+# trail lives under it in data\, keyed by host, because no two live hosts may ever share
+# one state file, and one shared trail is the same mistake in another shape. The helpers
+# that name those paths live in nnr-datahome.ps1, which the uninstaller sources too, so
+# install and uninstall cannot disagree about what outlives an install.
 
 # Attach the staged package to a DSH profile.
 #
@@ -350,8 +349,13 @@ function Attach-Dsh([string]$PackageDir, [string]$ProfileName) {
     #    An existing insert row is left alone (the operator may have tuned the
     #    config); older shapes are migrated; a fresh row takes the profile's own
     #    default model, so the reviewer judges with the model the conversation uses.
+    #
+    #    The row's `host` names the audit trail this profile writes
+    #    (src/nnr/datahome.js). Without it every profile would fall back to one shared
+    #    directory, and several live processes would append to one file.
     $patchPath = Join-Path $profileDir 'cordis.patch.yml'
     $moduleName = "./node_modules/$PluginName/index.js"
+    $trailHost = Get-TrailHostKey "dsh-$ProfileName"
     try {
         $patch = if (Test-Path -LiteralPath $patchPath -PathType Leaf) { Get-Content -LiteralPath $patchPath -Raw } else { "" }
         $insertRow = @"
@@ -361,9 +365,22 @@ function Attach-Dsh([string]$PackageDir, [string]$ProfileName) {
       config:
         provider: `"{0}`"
         model: `"{1}`"
+        host: `"{2}`"
 "@
         if ($patch -match '(?m)^-\s*insert:\s*$' -and $patch -match "(?m)^\s+-\s*id:\s*$PluginName\s*$") {
-            Write-Host "          the patch row already exists; config left as the operator set it"
+            # A row the operator already owns. The only thing added to it is the trail host,
+            # and only when it is missing; a model they chose is never rewritten.
+            $before = $patch
+            $patch = Add-TrailHostToRow $patch $PluginName $trailHost
+            if ($patch -ne $before) {
+                [System.IO.File]::WriteAllText($patchPath, $patch)
+                Write-Host "          audit trail host added to the existing row: $trailHost"
+            } elseif ($patch -match "(?ms)^\s+-\s*id:\s*$PluginName\s*\r?\n(?:(?!^\s*-\s*id:).)*?host\s*:") {
+                Write-Host "          the patch row already exists; config left as the operator set it"
+            } else {
+                Write-Host "warning: the existing row names no trail host and none could be placed safely;" -ForegroundColor Yellow
+                Write-Host "         add 'host: `"$trailHost`"' under its config, or this profile shares one trail" -ForegroundColor Yellow
+            }
             return
         }
         if ($patch -match "(?m)^-\s*id:\s*$PluginName\s*$") {
@@ -375,7 +392,7 @@ function Attach-Dsh([string]$PackageDir, [string]$ProfileName) {
                 $oldProvider = $Matches[1]
                 $oldModel = $Matches[2]
             }
-            $row = $insertRow -f $oldProvider, $oldModel
+            $row = $insertRow -f $oldProvider, $oldModel, $trailHost
             $pattern = "(?ms)^- id: " + $PluginName + "\b.*?(?=^- |\z)"
             $migrated = [System.Text.RegularExpressions.Regex]::Replace($patch, $pattern, ($row + "`r`n"))
             [System.IO.File]::WriteAllText($patchPath, $migrated)
@@ -388,7 +405,7 @@ function Attach-Dsh([string]$PackageDir, [string]$ProfileName) {
             $provider = $Matches[1].Trim()
             $model = $Matches[2].Trim()
         }
-        $row = $insertRow -f $provider, $model
+        $row = $insertRow -f $provider, $model, $trailHost
         # An untouched profile's patch layer is the template `[]` — a scalar, not an
         # array to append to. Appending after it makes the file two YAML documents,
         # which the loader refuses. An empty or empty-template layer is therefore
@@ -425,16 +442,17 @@ function Install-DshHost {
     $stamp = Get-Date -Format 'yyyyMMddHHmmss'
     $stagingDir = Join-Path $homeRoot ".staging.$stamp"
 
-    $telemetryName = "$PluginName-telemetry.jsonl"
     $stateName = "$PluginName-state.json"
+    # One DSH package serves every profile, so a trail left beside its modules holds the
+    # records of all of them mixed together. It is adopted under a legacy key, where a reader
+    # can see it is one shared history, rather than copied to each profile and counted twice.
+    Move-TrailIntoDataHome @(Join-Path (Join-Path $packageDir 'nnr') "$PluginName-telemetry.jsonl") 'dsh-legacy' | Out-Null
     try {
         Stage-SourceFiles $stagingDir $sourceFiles | Out-Null
-        foreach ($carryName in @($telemetryName, $stateName)) {
-            $candidate = Join-Path (Join-Path $packageDir 'nnr') $carryName
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) {
-                Copy-Item -LiteralPath $candidate -Destination (Join-Path (Join-Path $stagingDir 'nnr') $carryName) -Force
-                Write-Host "          carried forward: nnr/$carryName"
-            }
+        $stateCandidate = Join-Path (Join-Path $packageDir 'nnr') $stateName
+        if (Test-Path -LiteralPath $stateCandidate -PathType Leaf) {
+            Copy-Item -LiteralPath $stateCandidate -Destination (Join-Path (Join-Path $stagingDir 'nnr') $stateName) -Force
+            Write-Host "          carried forward: nnr/$stateName"
         }
         if (Test-Path -LiteralPath $packageDir) { Remove-Item -LiteralPath $packageDir -Recurse -Force }
         New-Item -ItemType Directory -Path (Split-Path -Parent $packageDir) -Force | Out-Null
@@ -553,32 +571,39 @@ try {
 }
 Write-Host "step 3/5  staged $stagedCount file(s) into $stagingDir"
 
-# The audit log and the reload state are the operator's record of what the gate did and
-# what the user asked for. A reinstall replaces the directory, so both are carried into
-# the new one instead of being deleted with it.
-$telemetryName = "$PluginName-telemetry.jsonl"
+# The reload state is the operator's record of what the user asked for. A reinstall replaces
+# the directory, so it is carried into the new one instead of being deleted with it.
+#
+# The audit trail is NOT carried. It lives in the data home, outside this directory, and
+# outlives every install; what happens here is only that an older trail, left beside the
+# modules or by an older uninstaller, is adopted into the home (docs/telemetry.md §5.3).
 $stateName = "$PluginName-state.json"
-# The core owns both files, and the core lives in nnr/ of the installed plugin. An
-# install older than the core split kept them at the plugin root; that location is a
+# The core owns the state file, and the core lives in nnr/ of the installed plugin. An
+# install older than the core split kept it at the plugin root; that location is a
 # candidate too, so an upgrade carries the record forward instead of dropping it.
-foreach ($carryName in @($telemetryName, $stateName)) {
-    $carried = $false
-    foreach ($candidate in @(
-        (Join-Path $stagingParent $carryName),
-        (Join-Path $pluginDir $carryName),
-        (Join-Path (Join-Path $pluginDir 'nnr') $carryName)
-    )) {
-        if (-not $carried -and (Test-Path -LiteralPath $candidate -PathType Leaf)) {
-            try {
-                Copy-Item -LiteralPath $candidate -Destination (Join-Path (Join-Path $stagingDir 'nnr') $carryName) -Force
-                Write-Host "          carried forward: nnr/$carryName"
-                $carried = $true
-            } catch {
-                try { Remove-Item -LiteralPath $stagingDir -Recurse -Force } catch { }
-                Fail "cannot carry $candidate into $stagingDir : $($_.Exception.Message)"
-            }
+foreach ($candidate in @(
+    (Join-Path $stagingParent $stateName),
+    (Join-Path $pluginDir $stateName),
+    (Join-Path (Join-Path $pluginDir 'nnr') $stateName)
+)) {
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        try {
+            Copy-Item -LiteralPath $candidate -Destination (Join-Path (Join-Path $stagingDir 'nnr') $stateName) -Force
+            Write-Host "          carried forward: nnr/$stateName"
+        } catch {
+            try { Remove-Item -LiteralPath $stagingDir -Recurse -Force } catch { }
+            Fail "cannot carry $candidate into $stagingDir : $($_.Exception.Message)"
         }
     }
+}
+
+$trailHost = Get-TrailHostKey 'opencode'
+foreach ($candidate in @(
+    (Join-Path (Join-Path $pluginDir 'nnr') "$PluginName-telemetry.jsonl"),
+    (Join-Path $pluginDir "$PluginName-telemetry.jsonl"),
+    (Join-Path $stagingParent "$PluginName-telemetry.jsonl")
+)) {
+    Move-TrailIntoDataHome @($candidate) $trailHost | Out-Null
 }
 
 # --- Step 4: replace ---------------------------------------------------------

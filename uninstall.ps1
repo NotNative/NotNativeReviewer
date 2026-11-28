@@ -24,12 +24,22 @@
     Remove from this directory instead of the resolved global config directory. The
     directory removed is <Target>/plugins/<name>/.
 
+.PARAMETER PurgeData
+    Also delete the audit trails under the data home. Off by default, and the only path
+    that deletes them: an ordinary uninstall leaves every trail standing, and says where
+    each one is. A purge first appends one record to <data-home>\deletions.jsonl naming the
+    files, their record counts and their sizes, so the trail records its own deletion.
+
 .EXAMPLE
     ./uninstall.ps1
+
+.EXAMPLE
+    ./uninstall.ps1 -PurgeData
 #>
 [CmdletBinding()]
 param(
-    [string]$Target
+    [string]$Target,
+    [switch]$PurgeData
 )
 
 Set-StrictMode -Version Latest
@@ -37,9 +47,40 @@ $ErrorActionPreference = 'Stop'
 
 $RepoRoot = Split-Path -Parent $MyInvocation.MyCommand.Path
 
+# The data home rule, shared with install.ps1: where the audit trail lives, and what
+# may delete it (docs/telemetry.md §5).
+. (Join-Path $RepoRoot 'nnr-datahome.ps1')
+
 function Fail([string]$Message) {
     Write-Host "error: $Message" -ForegroundColor Red
     exit 1
+}
+
+# Delete every audit trail, because the operator named the flag that does it.
+#
+# The record of the deletion goes first: a purge that is interrupted, or that fails part-way,
+# still leaves the evidence that it was attempted. `data\` is the only thing removed — the
+# packages beside it are an install's to replace, and the home root holds the record.
+function Remove-TrailData {
+    $dataDir = Get-TrailDataDir
+    $trails = @()
+    if (Test-Path -LiteralPath $dataDir -PathType Container) {
+        $trails = @(Get-ChildItem -LiteralPath $dataDir -Recurse -Filter '*.jsonl' -File | ForEach-Object { $_.FullName })
+    }
+    if ($trails.Count -gt 0) {
+        $recordPath = Write-TrailDeletion $trails 'uninstall.ps1 -PurgeData' 'operator purged the trails with the uninstaller'
+        Write-Host "          recorded the deletion of $($trails.Count) trail file(s) in $recordPath"
+    }
+    if (-not (Test-Path -LiteralPath $dataDir)) {
+        Write-Host "          nothing to purge: $dataDir does not exist"
+        return
+    }
+    try {
+        Remove-Item -LiteralPath $dataDir -Recurse -Force
+    } catch {
+        Fail "cannot purge $dataDir : $($_.Exception.Message)"
+    }
+    Write-Host "          purged $dataDir"
 }
 
 # Read one string field from a JSON manifest without assuming a formatting.
@@ -148,6 +189,13 @@ Write-Host ""
 
 if (-not (Test-Path -LiteralPath $pluginDir)) {
     Write-Host "nothing to do: $pluginDir does not exist"
+    if ($PurgeData) {
+        # The plugin is gone and the trails are the thing left to remove. An ordinary run
+        # ends here, and the closing message of every uninstall points at this flag, so it
+        # has to work in exactly this case or the script sends the operator nowhere.
+        Write-Host ""
+        Remove-TrailData
+    }
     exit 0
 }
 
@@ -166,22 +214,27 @@ if ($ownerName -ne $PluginName) {
 }
 Write-Host "step 2/4  ownership checked: name is $PluginName"
 
-# --- Step 3: keep the audit log ----------------------------------------------
-# The log is the operator's only record of what the gate did. Removing the plugin must not
-# destroy it, so it moves beside the plugin directory, and the next install adopts it back.
+# --- Step 3: settle the audit trail -------------------------------------------
+# The trail is the operator's only record of what the gate did, and it lives in the data
+# home, outside the directory removed below. An ordinary uninstall therefore deletes no
+# trail here. It adopts an older one into the home — the first design kept the log beside the
+# installed modules, and an older uninstaller moved it beside the plugin directory — and then
+# reports where the trail stands. Only -PurgeData removes anything, and that leaves a record.
 
-$telemetryName = "$PluginName-telemetry.jsonl"
-$telemetryPath = Join-Path $pluginDir $telemetryName
-$keptPath = Join-Path (Split-Path -Parent $pluginDir) $telemetryName
-if (Test-Path -LiteralPath $telemetryPath -PathType Leaf) {
-    try {
-        Move-Item -LiteralPath $telemetryPath -Destination $keptPath -Force
-    } catch {
-        Fail "cannot keep the audit log: move $telemetryPath to $keptPath : $($_.Exception.Message)"
-    }
-    Write-Host "step 3/4  kept the audit log at $keptPath"
+foreach ($candidate in @(
+    (Join-Path (Join-Path $pluginDir 'nnr') "$PluginName-telemetry.jsonl"),
+    (Join-Path $pluginDir "$PluginName-telemetry.jsonl"),
+    (Join-Path (Split-Path -Parent $pluginDir) "$PluginName-telemetry.jsonl")
+)) {
+    Move-TrailIntoDataHome @($candidate) 'opencode' | Out-Null
+}
+
+$trailPath = Get-TrailPath 'opencode'
+if (Test-Path -LiteralPath $trailPath -PathType Leaf) {
+    $trailRecords = [int](Get-Content -LiteralPath $trailPath | Measure-Object -Line).Lines
+    Write-Host "step 3/4  audit trail kept: $trailPath ($trailRecords record(s))"
 } else {
-    Write-Host "step 3/4  no audit log to keep"
+    Write-Host "step 3/4  no trail for this host under $(Get-TrailDataDir)"
 }
 
 # The reload state is a cache of the user's own words, not an audit record. Removing the
@@ -198,6 +251,13 @@ if (Test-Path -LiteralPath $statePath -PathType Leaf) {
 }
 
 # --- Step 4: remove ----------------------------------------------------------
+# The trails go first when the operator asked for a purge, and the record of the deletion is
+# written before the files are: a purge that is interrupted still leaves the evidence that it
+# was attempted. The data home itself is never removed by an ordinary uninstall.
+
+if ($PurgeData) {
+    Remove-TrailData
+}
 
 try {
     Remove-Item -LiteralPath $pluginDir -Recurse -Force
@@ -213,4 +273,10 @@ Write-Host "step 4/4  removed $pluginDir"
 Write-Host ""
 Write-Host "Next step: restart OpenCode. The plugin is gone after the next start, and the"
 Write-Host "gate is absent (the ungoverned state)."
+if (-not $PurgeData) {
+    Write-Host ""
+    Write-Host "The audit trail was not touched: $(Get-TrailDataDir) holds every trail this"
+    Write-Host "product wrote, and a later install continues the same file. To remove them,"
+    Write-Host "run this script again with -PurgeData."
+}
 exit 0

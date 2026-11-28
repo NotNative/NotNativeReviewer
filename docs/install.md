@@ -100,6 +100,7 @@ The installed directory holds the adapter files and the core:
 | `nnr/evaluate.js` | The enforcement sequence |
 | `nnr/floor.js` | Deterministic classification |
 | `nnr/read-grammar.js` | Whether a shell command only reads |
+| `nnr/script-refs.js` | The script a shell command would run |
 | `nnr/package.js` | Reviewer package: the conversation text |
 | `nnr/observation.js` | Read record for read-before-write |
 | `nnr/questions.js` | Question and page answers, appended to the package |
@@ -114,6 +115,9 @@ The installed directory holds the adapter files and the core:
 | `nnr/files.js` | The gate's own file access |
 | `nnr/bytes.js` | Byte measurement |
 | `nnr/telemetry.js` | The local step log |
+| `nnr/datahome.js` | Where the audit trail lives: the data home and host-key rules |
+| `nnr/datasink.js` | The trail's append, rotation and migration |
+| `nnr/datafiles.js` | The trail's file access, injected so the sink imports nothing |
 | `nnr/nnr.env` | Settings, installed as-is |
 
 ### 3.1 Install to a chosen directory
@@ -168,6 +172,13 @@ The attachment in each profile is:
 - a link from the profile's `node_modules` to the staged package, so the row's module
   name resolves.
 
+The row also carries `host`, and that value names the profile's audit trail:
+`<data-home>/data/<host>/telemetry.jsonl` (docs/telemetry.md §5.2). The installer writes
+`dsh-<profile>`, so every profile on the machine writes its own file. A row without it falls
+back to `unknown-host`, which is one file shared by everything else that lacked a name — the
+installer adds the field to a row that is missing one, and changes nothing else in a row you
+have tuned.
+
 The shape matters and is field-verified: a plain row in this patch layer is an
 id-targeted override of an entry the base bundle already defines, so a new plugin must
 be an `insert` row. Re-running the installer updates the package in place and never
@@ -193,10 +204,10 @@ mode loads no plugin, and it hides that fact ([how-it-works.md](how-it-works.md)
 variable first, or run `nna opencode status` and look at `environment.skip_start`.
 
 1. **The plugin loads.** OpenCode writes a line when a plugin's setup runs. The gate writes
-   a `setup` record to `notnativereviewer-telemetry.jsonl` in the plugin directory
-   ([telemetry.md](telemetry.md) §5). When that record is absent, the plugin did not load,
-   and the gate is not governing.
-2. **The gate registered its hooks.** The telemetry log shows a `hook.registered` record for
+   a `setup` record to its audit trail, in the data home rather than beside its own modules,
+   and a `data.home` record that names the file ([telemetry.md](telemetry.md) §5). When those
+   records are absent, the plugin did not load, and the gate is not governing.
+2. **The gate registered its hooks.** The audit trail shows a `hook.registered` record for
    each hook. A record with `registered: false` marks that hook point as ungoverned. The
    gate enforces at `tool.execute.before`; a missing record for that hook means no call is
    blocked.
@@ -278,10 +289,11 @@ check out that version in the repository and run the installer.
 
 | Symptom | Cause | Action |
 | --- | --- | --- |
-| No `setup` record in `notnativereviewer-telemetry.jsonl` | The plugin did not load | Confirm the directory is `<config-dir>/plugins/notnativereviewer/` and restart OpenCode. Also confirm that `OPENCODE_SKIP_START` is not set (§5) |
-| The telemetry file does not exist | The plugin never ran | The sink writes the file at the first record. Check step 1 of §5 |
+| No `setup` record in the audit trail | The plugin did not load | Confirm the directory is `<config-dir>/plugins/notnativereviewer/` and restart OpenCode. Also confirm that `OPENCODE_SKIP_START` is not set (§5) |
+| The audit trail does not exist | Either the plugin never ran, or the data home could not be resolved | The sink writes the file at the first record. The records then go to `stderr` with the prefix `[notnativereviewer] `; check `NNR_DATA_HOME` and `LOCALAPPDATA`. Check step 1 of §5 |
+| `data.home` with `ok: false` | The trail could not be opened | Read `homeKind` and `homeMissing` in that record. A trail that cannot be opened changes no decision, so the gate looks alive while nothing is auditable — treat it as a defect |
 | `hook.registered` with `registered: false` | The host does not provide that hook | The gate is partly ungoverned at that point; a call reaches no review there |
-| Every call denies | The reviewer cannot answer | Check that the conversation's model is reachable; look for `reviewer_unavailable` in the telemetry file |
+| Every call denies | The reviewer cannot answer | Check that the conversation's model is reachable; look for `reviewer_unavailable` in the audit trail |
 | A deny says "no record of the user's request" | The prompt hook did not run for that session, or the package was lost | The gate asks the model to get a clarification from the user rather than retry. Look for `packageSource=none` in `projection.built`, and report a lost package as a defect |
 | The installer stops before writing | The resolved path is not the one you expected | Run the installer with an explicit `-Target` or `--target` |
 

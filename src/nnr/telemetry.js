@@ -54,6 +54,11 @@ export const STEP = Object.freeze({
   EVALUATE_END: "evaluate.end",
   FAIL_CLOSED: "fail.closed",
   LEDGER_APPEND: "ledger.append",
+  DATA_HOME: "data.home",
+  TELEMETRY_MIGRATED: "telemetry.migrated",
+  TELEMETRY_ROTATED: "telemetry.rotated",
+  TELEMETRY_UNAVAILABLE: "telemetry.unavailable",
+  TELEMETRY_PURGED: "telemetry.purged",
   UNGOVERNED: "ungoverned",
 });
 

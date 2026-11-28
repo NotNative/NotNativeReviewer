@@ -28,7 +28,10 @@ import { buildFileLayer } from "./files.js";
 export const SETTINGS_FILE = "nnr.env";
 
 /** The keys that the gate reads. Any other key is ignored. */
-export const KNOWN_KEYS = Object.freeze(["NNR_FORCE_DENY", "NNR_FORCE_ALLOW", "NNR_STATE_TTL_MINUTES"]);
+export const KNOWN_KEYS = Object.freeze([
+  "NNR_FORCE_DENY", "NNR_FORCE_ALLOW", "NNR_STATE_TTL_MINUTES",
+  "NNR_TELEMETRY_MAX_BYTES", "NNR_TELEMETRY_KEEP_FILES",
+]);
 
 /**
  * Parse the text of a settings file into a plain object.
@@ -128,6 +131,10 @@ function toOptions(values) {
   const options = {};
   if (values.NNR_FORCE_DENY === "1") options.forceDeny = true;
   if (values.NNR_FORCE_ALLOW === "1") options.forceAllow = true;
+  // The trail limits stay text here: what a limit means, and what to do with one that is not
+  // a whole number, is `datahome.js`'s rule, not this parser's.
+  if (values.NNR_TELEMETRY_MAX_BYTES !== undefined) options.telemetryMaxBytes = values.NNR_TELEMETRY_MAX_BYTES;
+  if (values.NNR_TELEMETRY_KEEP_FILES !== undefined) options.telemetryKeepFiles = values.NNR_TELEMETRY_KEEP_FILES;
   return options;
 }
 

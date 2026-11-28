@@ -18,6 +18,9 @@ const CORE_LAYOUTS = ["../../../src/nnr/", "./nnr/"];
 /** The modules that make up the core, and the keys they answer to. */
 const CORE_MODULES = [
   ["bytes", "bytes.js"],
+  ["datahome", "datahome.js"],
+  ["datafiles", "datafiles.js"],
+  ["datasink", "datasink.js"],
   ["dedupe", "dedupe.js"],
   ["evaluate", "evaluate.js"],
   ["files", "files.js"],

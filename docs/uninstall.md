@@ -27,14 +27,20 @@ Run the script for your platform from the repository root.
 2. It resolves the config directory the same way the installer does (§2), and appends
    `plugins/<name>/`.
 3. It checks that the directory holds a `package.json` with that same name.
-4. It moves `notnativereviewer-telemetry.jsonl`, when the directory holds one, to
-   `<config-dir>/plugins/notnativereviewer-telemetry.jsonl`, so the audit log is not
-   destroyed with the plugin. The next install adopts it back.
+4. It settles the audit trail. A trail written by an older design — beside the installed
+   modules, or at `<config-dir>/plugins/notnativereviewer-telemetry.jsonl`, where an older
+   uninstaller moved it — is adopted into `<data-home>/data/opencode/telemetry.jsonl`.
+   The script then prints the trail it kept and how many records it holds. It deletes
+   nothing here (§5).
 5. It removes the directory and reports the path.
 
 The ownership check is what makes the script safe. The script removes a directory only
 when that directory says, in its own `package.json`, that it is NotNativeReviewer. A directory
 with another name, or with no manifest, is left alone and the script stops.
+
+Pass `-PurgeData` (`--purge-data` on POSIX) to delete the trails too. That is the only path
+that deletes them, and it records the deletion first (§5). It works on its own, too: run it
+after the plugin is already gone, and the trails are removed without anything to uninstall.
 
 ### 1.2 The DeepSeek Harness
 
@@ -44,17 +50,19 @@ Harness attachment, remove two things from each profile under `~/.dsh/profiles/`
 1. the `notnativereviewer` insert row in the profile's `cordis.patch.yml`;
 2. the `notnativereviewer` link under the profile's `node_modules`.
 
-The staged package in the central install home
-(`%LOCALAPPDATA%\notnativereviewer\`) can stay: it holds the audit log and the state,
-and a later install adopts them. Automating this removal is the uninstaller's next
-step.
+The staged package in the central install home (`%LOCALAPPDATA%\notnativereviewer\`) can
+stay: it is a package, and a later install replaces it. The audit trails are under
+`%LOCALAPPDATA%\notnativereviewer\data\` and belong to you, not to the install; removing
+that directory by hand is what `-PurgeData` exists to do instead (§5). Automating the
+harness removal is the uninstaller's next step.
 
-### 1.2 What the script does not do
+### 1.3 What the script does not do
 
 - It does not remove the config directory itself.
 - It does not edit `opencode.json` or any other config file.
 - It does not remove another plugin.
 - It does not start or stop OpenCode or OpenChamber.
+- It does not touch `<data-home>/data/`, where every audit trail lives (§5).
 
 ## 2. Which directory it removes
 
@@ -101,13 +109,19 @@ reviewer means a safe call.
 | Other plugins under `plugins/` | Present, unchanged |
 | The `plugins/notnativereviewer/` directory | Removed |
 | Conversation history | Unchanged; the gate never wrote to it |
-| Telemetry records already written | Kept; the log moves to `<config-dir>/plugins/notnativereviewer-telemetry.jsonl` |
+| The audit trail (`<data-home>/data/<host>/telemetry.jsonl`) | Kept. An older trail is adopted into it first, so history continues in one file |
+| `<data-home>/deletions.jsonl` | Kept, and appended to when you pass `-PurgeData` |
+| The staged package in the install home | Kept; it is a package, and a later install replaces it |
 | The reload state (`notnativereviewer-state.json`) | Deleted; it holds the user's own words, not an audit record |
 
-The log is the operator's record, not the plugin's property, so neither script deletes it.
-The uninstaller moves it out of the directory it is about to remove, and the installer
-carries it back in, so a reinstall continues the same log. To reclaim the space, delete
-that file yourself.
+The trail is the operator's record, not the plugin's property, so no install and no ordinary
+uninstall deletes it. It sits in the data home, outside every directory either script
+removes, which is why no rescue step is needed any more: an older design kept it beside the
+modules and had to move it out of the way first (docs/telemetry.md §5). To remove the
+trails, pass `-PurgeData`: the script records what it is about to delete in
+`<data-home>/deletions.jsonl` — the files, their record counts and their sizes — and then
+removes `<data-home>/data/`. A purge of a machine you still audit leaves the evidence that
+you audited it.
 
 The reload state is the opposite case. An install carries it forward so a test cycle does
 not lose the user's authority, but an uninstall deletes it: the file is a cache of what the

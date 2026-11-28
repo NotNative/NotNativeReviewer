@@ -41,6 +41,11 @@ const { detectCatastrophe } = core.floor;
 const { buildFileLayer } = core.files;
 const { buildDedupe } = core.dedupe;
 const { readPluginDirectory } = core.settings;
+const {
+  hostDirectoryName, legacyTrailPaths, resolveScopeDataHome, rotationLimits, telemetryPath,
+} = core.datahome;
+const { buildDataSink } = core.datasink;
+const { buildTrailIo } = core.datafiles;
 const { VERSION } = core.version;
 
 export const name = "notnativereviewer";
@@ -53,8 +58,108 @@ export const inject = ["llm"];
 /** The shell tools whose `command` argument the fallback catastrophe check reads. */
 const SHELL_TOOLS = new Set(["bash", "pwsh"]);
 
-/** The telemetry file name, next to the core modules. */
-const TELEMETRY_FILE = "notnativereviewer-telemetry.jsonl";
+/** The file name this trail used when it lived beside the core (docs/telemetry.md §5.3). */
+const LEGACY_TRAIL_FILE = "notnativereviewer-telemetry.jsonl";
+
+/** The step names a trail event answers to. */
+const TRAIL_EVENTS = new Map([
+  ["migrated", "TELEMETRY_MIGRATED"],
+  ["rotated", "TELEMETRY_ROTATED"],
+  ["unavailable", "TELEMETRY_UNAVAILABLE"],
+]);
+
+/**
+ * The audit trail: where it goes, and how it is bounded.
+ *
+ * The path comes from the data home, never from the directory the harness loaded this
+ * module from. That distinction matters more here than on any other host: the package is
+ * junctioned into the profile's `node_modules`, so a trail beside the code sits inside the
+ * attachment, and detaching the profile (docs/uninstall.md §1.2) would take the trail with it.
+ * The row's `host` names the profile, so each profile keeps its own trail and no two
+ * processes ever append to one file.
+ *
+ * The host runs on a wire protocol, so stdout is never used; with no home and no filesystem
+ * the records go to stderr, and the setup record says so (docs/telemetry.md §5).
+ *
+ * @param {{ host?: string, dataHome?: string, telemetryMaxBytes?: number, telemetryKeepFiles?: number }} config
+ * @returns {{ write: (line: string) => void, info: object, attach: (telemetry: object) => void }}
+ */
+function createTrail(config = {}) {
+  const io = buildTrailIo(nodeFs());
+  // A named home wins over the rule, so a test keeps its records out of the operator's
+  // trail, and an operator can point one profile somewhere else without a code change.
+  const named = typeof config.dataHome === "string" && config.dataHome !== "";
+  const home = named
+    ? { home: config.dataHome, kind: "option", missing: "" }
+    : resolveScopeDataHome(typeof globalThis !== "undefined" ? globalThis : {});
+  const host = hostDirectoryName(config.host);
+  const limits = rotationLimits({ maxBytes: config.telemetryMaxBytes, keepFiles: config.telemetryKeepFiles });
+  const path = telemetryPath(home.home, host.name);
+  const trailFile = path === "" || !path.startsWith(home.home) ? "" : path.slice(home.home.length + 1);
+
+  let telemetry = null;
+  let sink = null;
+  let complained = false;
+  if (io && path !== "") {
+    sink = buildDataSink({
+      io,
+      path,
+      maxBytes: limits.maxBytes,
+      keepFiles: limits.keepFiles,
+      legacy: legacyTrailPaths(readPluginDirectory(), LEGACY_TRAIL_FILE),
+      onEvent: (name, data) => recordTrailEvent(name, data),
+    });
+  }
+
+  return { write, info, attach };
+
+  /** One record, after the trail exists to receive it. A failure is also said aloud. */
+  function recordTrailEvent(name, data) {
+    if (name === "unavailable" && !complained && typeof console !== "undefined" && console.error) {
+      complained = true;
+      console.error(`[notnativereviewer] audit trail write failed for ${path}: ${data.stage} ${data.message || ""}`);
+    }
+    if (!telemetry) return;
+    const step = TRAIL_EVENTS.get(name);
+    if (!step || !STEP[step]) return;
+    telemetry.record(STEP[step], { ok: name !== "unavailable", data: { reason: data.stage || name, detail: data.message || data.from || "" } });
+  }
+
+  /** Append one record, or say it on stderr when no trail could be opened. */
+  function write(line) {
+    if (sink) {
+      sink.write(line);
+      return;
+    }
+    if (typeof console !== "undefined" && typeof console.error === "function") {
+      console.error(`[notnativereviewer] ${line}`);
+    }
+  }
+
+  /** What the trail knows about itself, for the boot line, the setup record, and diagnostics. */
+  function info() {
+    const status = sink ? sink.status() : { available: false, rotations: 0, migrated: 0 };
+    return {
+      available: Boolean(sink && sink.available()),
+      hostKey: host.name,
+      hostReplaced: host.replaced,
+      homeKind: home.kind,
+      homeMissing: home.missing,
+      limitNote: limits.note,
+      maxBytes: limits.maxBytes,
+      keepFiles: limits.keepFiles,
+      trailFile: trailFile,
+      absolutePath: path,
+      rotations: status.rotations || 0,
+      migrated: status.migrated || 0,
+    };
+  }
+
+  /** Let trail events reach the log they belong to. */
+  function attach(instance) {
+    telemetry = instance;
+  }
+}
 
 /**
  * The Node filesystem module, when the runtime exposes it. DSH plugins are plain
@@ -74,37 +179,6 @@ function nodeFs() {
     }
   }
   return null;
-}
-
-/**
- * The telemetry sink: one append per line to the file beside the core, or stderr.
- * The host runs on a wire protocol, so stdout is never used (docs/telemetry.md §5).
- *
- * @returns {((line: string) => void) | undefined}
- */
-function telemetrySink() {
-  const fs = nodeFs();
-  if (fs && typeof fs.appendFileSync === "function") {
-    const path = `${readPluginDirectory()}${readPluginDirectory().includes("\\") ? "\\" : "/"}${TELEMETRY_FILE}`;
-    let complained = false;
-    return (line) => {
-      try {
-        fs.appendFileSync(path, `${line}\n`, "utf8");
-      } catch (error) {
-        // A logging failure must not change a decision (coding-discipline.md §5),
-        // but it must also not be invisible: the operator is told once per process,
-        // on stderr, where the audit log was meant to go and why it could not.
-        if (!complained && typeof console !== "undefined" && console.error) {
-          complained = true;
-          console.error(`[notnativereviewer] telemetry write failed for ${path}: ${error && error.message}`);
-        }
-      }
-    };
-  }
-  if (typeof console !== "undefined" && typeof console.error === "function") {
-    return (line) => console.error(`[notnativereviewer] ${line}`);
-  }
-  return undefined;
 }
 
 /**
@@ -261,12 +335,20 @@ function recordSessionEvent(deps, session, event) {
  * @param {{provider?: string, model?: string, deadlineMs?: number}} [config]
  */
 export function apply(ctx, config = {}) {
+  const trail = createTrail(config);
+  const trailInfo = trail.info();
   // A boot line on stderr: one line per process, visible wherever the host's
-  // stderr goes. It says the plugin activated and names its core directory.
+  // stderr goes. It says the plugin activated, names its core directory, and names
+  // the audit trail by whole path — the question an operator asks first when a
+  // review needs defending (docs/telemetry.md §5).
   if (typeof console !== "undefined" && console.error) {
     console.error(`[notnativereviewer] activated, version ${VERSION}, core at ${readPluginDirectory()}`);
+    console.error(`[notnativereviewer] audit trail: ${trailInfo.available
+      ? trailInfo.absolutePath
+      : `not on disk (${trailInfo.homeMissing || "no filesystem the gate can use"})`}`);
   }
-  const telemetry = new Telemetry({ write: telemetrySink() });
+  const telemetry = new Telemetry({ write: trail.write });
+  trail.attach(telemetry);
   const stores = { packages: new ReviewerPackageStore(), observations: new ObservationStore(), models: new Map() };
   const state = new StateFile({
     directory: readPluginDirectory(),
@@ -291,6 +373,22 @@ export function apply(ctx, config = {}) {
       version: VERSION,
       host: "dsh",
       hasSessionEvent: Boolean(ctx && typeof ctx.on === "function"),
+    },
+  });
+
+  // Where this profile's trail is. The host key comes from the attachment row, so a row
+  // written without one is recorded as a substitution rather than quietly sharing one file.
+  telemetry.record(STEP.DATA_HOME, {
+    ok: trailInfo.available,
+    data: {
+      hostKey: trailInfo.hostKey,
+      hostReplaced: trailInfo.hostReplaced,
+      homeKind: trailInfo.homeKind,
+      homeMissing: trailInfo.homeMissing,
+      trailFile: trailInfo.trailFile,
+      maxBytes: trailInfo.maxBytes,
+      keepFiles: trailInfo.keepFiles,
+      limitNote: trailInfo.limitNote,
     },
   });
 
@@ -325,7 +423,7 @@ export function apply(ctx, config = {}) {
   // Exposed for a diagnostic: the gate's own record, readable through diagnosticFor.
   // A cordis context refuses arbitrary property assignment, so the OpenCode habit of
   // stamping it onto ctx is guarded here and the record is kept on the adapter side.
-  diagnostics.set(ctx, { telemetry, stores, state, context: ctx });
+  diagnostics.set(ctx, { telemetry, stores, state, context: ctx, trail: trailInfo });
   try {
     ctx.notnativereviewer = diagnostics.get(ctx);
   } catch {

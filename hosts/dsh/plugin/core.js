@@ -24,6 +24,7 @@ const CORE_MODULES = [
   ["questions", "questions.js"],
   ["readGrammar", "read-grammar.js"],
   ["reviewer", "reviewer.js"],
+  ["scriptRefs", "script-refs.js"],
   ["settings", "settings.js"],
   ["state", "state.js"],
   ["telemetry", "telemetry.js"],

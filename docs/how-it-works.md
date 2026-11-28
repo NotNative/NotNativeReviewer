@@ -309,9 +309,14 @@ command itself, and the gate treats it that way:
 
 1. The command text always reaches the reviewer, so an inline command is reviewed as
    written.
-2. The gate also finds the file paths that the command names. A token counts as a path
-   when it holds a path separator, a leading `./`, or a script or data extension such as
-   `.sh`, `.ps1`, `.py`, `.js`, or `.json`.
+2. The gate keeps two lists of the files a command names, because they answer different
+   questions. **Run scripts** are the files the command executes: the operand of an
+   interpreter (`python report.py`), the operand of `source`, a script the command invokes
+   directly (`./deploy.sh`), and the script inside a command meant for another host
+   (`ssh host 'powershell -File x.ps1'`). **Named files** are every file the command
+   mentions, which the gate reads when it can and shows as content. A token counts as a
+   named file when it holds a path separator, a leading `./`, or a run or data extension
+   such as `.sh`, `.ps1`, `.py`, `.js`, or `.json`.
 3. The gate reads the directory that the command states, so a relative path resolves where
    the command would resolve it. `git -C /repo rm -q src/x.js` names `src/x.js` under
    `/repo`, not under the gate's own directory:
@@ -323,26 +328,40 @@ command itself, and the gate treats it that way:
    | `Set-Location <dir>` | `Set-Location /repo; Remove-Item src/x.js` |
    | `--prefix=<dir>` | `git --prefix=/repo rm src/x.js` |
 
-4. The gate reads up to three of those files and puts the content in the payload excerpt,
-   each under a `### file: <path>` heading.
-5. When the gate cannot read a named file, it shows the command and says the content is
-   unavailable. An empty section would read as "nothing here", and a reviewer that cannot
-   see a file will deny a call that it simply could not read.
+4. The gate reads up to three of those files — run scripts first — and puts the content in
+   the payload excerpt, each under a `### file: <path>` heading. When a run script's content
+   is not among them, the excerpt says so in a line of its own, so the reviewer sees the gap
+   instead of assuming the file was empty.
+5. A file the gate could not read, named but not run, never denies a call. Nothing executes
+   when only a name is given, and a reader that denies on a name stops ordinary work:
+   between 2026-11-14 and 2026-11-28 the field log recorded 254 denials that named a file
+   the command never ran — `package.json`, `config.json`, `compose.yaml`, `test/*.test.js` —
+   reached by `git`, `cat`, `ls`, `rm`, and `Select-String`.
 
-That condition is now a deterministic deny, and it stays even though the gate could often
-guess: a script the session wrote moments ago is in the read ledger, and a bare filename in
-the command could be matched against it. The gate does not guess where a script lives,
-because a script that runs on a remote host is exactly the call where a wrong guess is
-invisible. When a command names a script the gate cannot read, the call is denied without a
-model (`script_unverifiable`), and the message says the two ways through: state the step as
-plain, individually visible commands, or name the script by a path the gate can read. The
-cost is a turn or two; the property is that no verdict on an unreadable script is ever
-issued, by a model or by anything else.
+The deterministic deny (`script_unverifiable`) is now narrow, and it stays even though the
+gate could often guess: a script the session wrote moments ago is in the read ledger, and a
+bare filename in the command could be matched against it. The gate does not guess where a
+script lives. Two states deny a call with no model, and the message names which:
+
+| State | Why no verdict is issued |
+| --- | --- |
+| The run script exists, and its content could not be read | The behaviour that will run is unknown |
+| The command runs the script on another host, and no local file holds its content | The behaviour runs where the gate cannot see |
+
+A run script whose path is simply **absent** is in neither state. Nothing executes when the
+file is absent, and this path reading is a reader, not a shell: a relative path resolved in
+the wrong directory is absent to the gate and present to the command. Such a call reaches the
+reviewer with its command text and the line that says what was sought. Denying it had one
+cost in the field and no benefit: the agent writes a script, then runs it in the next call,
+and the gate cannot see a file that exists.
 
 Extraction itself stays honest about compound commands. A token that begins with `$` is a
 variable, and a token with two colons is a remote `host:path` spec; both are skipped. A
-quoted compound command arrives as one token, so its whitespace-separated parts are
-candidates too, and the interpreter's argument — the real script — is among them.
+quoted compound command arrives as one token, so its parts are named-file candidates too. A
+run script is taken from inside such a token only when the stage runs its argument on another
+host (`ssh`, `plink`, `winrs`), because that argument is a command line for the other machine.
+The operand of `-c`, `-m`, `-e`, or `--command` is code, not a file, and is read as command
+text — unless it is one bare script name, which `bash -c deploy.sh` does run.
 
 This last point matters more than it looks. A file whose name does not repeat the words of
 the request looks unrelated on its name alone: a call deleting `src/update-platform.js`

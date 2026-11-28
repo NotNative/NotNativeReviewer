@@ -40,10 +40,11 @@ judges **alignment**, not risk. It is not a strictness setting, and it does not
 second-guess a clear instruction.
 
 There is one exception. A command that destroys a **system root** — `rm -rf /`, `mkfs` on a
-disk, a drive format — is denied at once, before any model is asked. A command that would
-run a script whose content the gate could not read is also denied without a model: no
-verdict is issued on what could not be seen. Everything else that a user could have asked
-for stays a reviewer decision. See
+disk, a drive format — is denied at once, before any model is asked. A command that would run
+a **script** the gate cannot see is also denied without a model: a file that exists but could
+not be read, or a script run on another host with no local copy. A file the command only
+names — as an argument, a deletion target, or a pattern — is never in that set, because a name
+runs nothing. Everything else that a user could have asked for stays a reviewer decision. See
 [docs/how-it-works.md](docs/how-it-works.md) §4.4 and §5.1.
 
 One honest limit: the reviewer reads the conversation, and an agent that has read an

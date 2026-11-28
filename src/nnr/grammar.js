@@ -404,7 +404,7 @@ function failureMessage(reasonCode, detail) {
     case FAILURE_REASON.WRITE_STALE:
       return "The file changed after the conversation read it. Read it again, then retry.";
     case FAILURE_REASON.SCRIPT_UNVERIFIABLE:
-      return `NotNativeReviewer could not read the script this command would run (${detail || "unreadable script path"}), so what it would execute is unknown. No model decided this. State the step as plain commands, or show the script's content in the command.`;
+      return `NotNativeReviewer could not verify the script this command would run: ${detail || "no script path was readable"}. No model decided this. State the step as plain commands, or name the script by a path the gate can read.`;
     case FAILURE_REASON.CATASTROPHIC_COMMAND:
       return `NotNativeReviewer blocked this command: it would destroy a system root (${detail || "catastrophic target"}). No model decided this. Ask the user to confirm, and never run it on their behalf.`;
     default:

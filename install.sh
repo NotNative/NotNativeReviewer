@@ -26,6 +26,10 @@ set -eu
 
 REPO_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 
+# The data home rule, shared with uninstall.sh: where the audit trail lives, and what may
+# delete it (docs/telemetry.md §5).
+. "$REPO_ROOT/nnr-datahome.sh"
+
 fail() {
     printf 'error: %s\n' "$1" >&2
     exit 1
@@ -276,20 +280,38 @@ printf '%s\n' "$copy_list" | while IFS="$(printf '\t')" read -r src rel; do
 done
 printf 'step 3/5  staged %s file(s) into %s\n' "$source_count" "$staging_dir"
 
-# The audit log and the reload state are the operator's record of what the gate did and
-# what the user asked for. A reinstall replaces the directory, so both are carried into
-# the new one instead of being deleted with it. The core owns both files, and the core
-# lives in nnr/; an install older than the core split kept them at the plugin root, so
-# that location is a candidate too.
-for carry_name in "$PLUGIN_NAME-telemetry.jsonl" "$PLUGIN_NAME-state.json"; do
-    for candidate in "$staging_parent/$carry_name" "$plugin_dir/$carry_name" "$plugin_dir/nnr/$carry_name"; do
-        if [ -f "$candidate" ]; then
-            cp "$candidate" "$staging_dir/nnr/$carry_name" || { rm -rf "$staging_dir"; fail "cannot carry $candidate"; }
-            printf '          carried forward: nnr/%s\n' "$carry_name"
-            break
-        fi
-    done
+# The reload state is the operator's record of what the user asked for. A reinstall replaces
+# the directory, so it is carried into the new one instead of being deleted with it. The core
+# owns it, and the core lives in nnr/; an install older than the core split kept it at the
+# plugin root, so that location is a candidate too.
+#
+# The audit trail is NOT carried. It lives in the data home, outside this directory, and
+# outlives every install; what happens here is only that an older trail, left beside the
+# modules or by an older uninstaller, is adopted into the home (docs/telemetry.md §5.3).
+for candidate in "$staging_parent/$PLUGIN_NAME-state.json" "$plugin_dir/$PLUGIN_NAME-state.json" \
+    "$plugin_dir/nnr/$PLUGIN_NAME-state.json"; do
+    if [ -f "$candidate" ]; then
+        cp "$candidate" "$staging_dir/nnr/$PLUGIN_NAME-state.json" || { rm -rf "$staging_dir"; fail "cannot carry $candidate"; }
+        printf '          carried forward: nnr/%s-state.json\n' "$PLUGIN_NAME"
+        break
+    fi
 done
+
+# The trail this install adopts into. For OpenCode the name is settled here, because this
+# script is what attaches the plugin. For any other host the gate takes its key from that
+# host's own config — a DSH profile's row, which this script does not write — so an older
+# log is kept under a legacy name in the home, where the operator can see it, rather than
+# poured into a file the gate may never open.
+if [ "$SELECTED_NAME" = 'opencode' ]; then
+    trail_host='opencode'
+else
+    trail_host="$SELECTED_NAME-legacy"
+fi
+
+nnr_adopt_trails "$trail_host" \
+    "$plugin_dir/nnr/$PLUGIN_NAME-telemetry.jsonl" \
+    "$plugin_dir/$PLUGIN_NAME-telemetry.jsonl" \
+    "$staging_parent/$PLUGIN_NAME-telemetry.jsonl"
 
 # --- Step 4: replace ---------------------------------------------------------
 
@@ -316,7 +338,8 @@ done)
 
 printf 'step 5/5  done (%s file(s) verified)\n\n' "$source_count"
 printf 'installed version : %s\n' "$version"
-printf 'installed path    : %s\n\n' "$plugin_dir"
+printf 'installed path    : %s\n' "$plugin_dir"
+printf 'audit trail       : %s\n\n' "$(nnr_trail_path "$trail_host")"
 printf 'Next step: restart OpenCode. OpenCode loads a plugin when it starts, so this\n'
 printf 'install is active after the next start.\n\n'
 printf 'To verify (docs/install.md Â§5):\n'

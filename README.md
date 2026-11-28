@@ -84,9 +84,11 @@ record of the user's request all deny the call. The gate can only tighten a deci
 cannot loosen one.
 
 A reload — an install, or a restart — would empty the gate's memory, so the package and the
-read ledger are written beside the audit log and read back at setup (see
+read ledger are written to a state file in the installed directory and read back at setup (see
 [docs/how-it-works.md](docs/how-it-works.md) §5.6). Only the user's own words are kept, and
-they stay valid until the user speaks again. An uninstall deletes the file.
+they stay valid until the user speaks again. An uninstall deletes the file. The audit trail
+is kept elsewhere on purpose, in a data home no installer owns, so no uninstall can remove
+the record of what the gate did ([docs/telemetry.md](docs/telemetry.md) §5).
 
 ## A worked example
 
@@ -148,7 +150,7 @@ Then restart OpenCode. See [docs/uninstall.md](docs/uninstall.md).
 | [docs/install.md](docs/install.md) | Install steps, target paths, verification |
 | [docs/uninstall.md](docs/uninstall.md) | Uninstall steps, what is left behind |
 | [docs/how-it-works.md](docs/how-it-works.md) | The gate's design, the hooks it uses, the limits |
-| [docs/telemetry.md](docs/telemetry.md) | The local audit log: format, steps, what it never records |
+| [docs/telemetry.md](docs/telemetry.md) | The local audit trail: format, steps, where it lives, what outlives an install, what it never records |
 | [docs/coding-discipline.md](docs/coding-discipline.md) | Size limits and naming rules for the source |
 
 The reasoning behind the design lives in `docs/planning/`, which is kept locally and is

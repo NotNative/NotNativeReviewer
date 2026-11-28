@@ -496,7 +496,8 @@ For a session the user is watching that is only an inconvenience: the next messa
 it. For an unattended run it is the end of the run, because the gate's own test cycle installs
 again and the second install would deny for want of a conversation.
 
-So the gate writes a state file beside its audit log and reads it once, at setup:
+So the gate writes a state file inside its own installed directory and reads it once, at
+setup:
 
 | What is written | Why |
 | --- | --- |
@@ -526,7 +527,10 @@ Four rules keep the file from becoming a master key:
   does after a cold start.
 
 The file holds the user's own words, so it is gitignored. An install carries it forward, and
-an uninstall deletes it, because removing the gate should not leave that copy behind.
+an uninstall deletes it, because removing the gate should not leave that copy behind. It is
+deliberately not kept with the audit trail: this file is a cache the install owns, and the
+trail is the operator's record, which outlives every install
+([docs/telemetry.md](telemetry.md) §5.4).
 Telemetry records `state.restored` at every setup with the age and the counts, so restored
 authority is never invisible.
 
@@ -715,7 +719,11 @@ without relying on a model to decide.
 | State across a reload | `NNR_STATE_TTL_MINUTES` (absent by default) | restores the package and ledger until the user speaks again; a number of minutes adds a clock, `0` turns it off (§5.6) |
 
 The settings are in the file `nnr.env`, in the plugin directory. To set a posture,
-change that file and restart OpenCode. The file is read once, at setup.
+change that file and restart OpenCode. The file is read once, at setup. The same file holds
+the audit trail's retention — `NNR_TELEMETRY_MAX_BYTES` and `NNR_TELEMETRY_KEEP_FILES`,
+documented with the trail itself ([docs/telemetry.md](telemetry.md) §5.2). Where the trail
+goes is not a setting in that file: it is a rule, and `NNR_DATA_HOME` is the one environment
+variable that changes it (§5.1).
 
 ```
 <config-dir>/plugins/notnativereviewer/nnr.env

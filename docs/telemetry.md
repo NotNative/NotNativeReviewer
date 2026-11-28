@@ -55,11 +55,17 @@ The step list is closed. A step outside the list is a defect and is recorded as
 | --- | --- |
 | `setup` | The plugin's setup ran |
 | `hook.registered` | One hook registration, with `registered` true or false |
+| `ctx.dump` | One line of the host context setup inspected — what the host offers, and the shape of an event — so the surfaces a build can rely on are evidence rather than assumption |
 | `prompt.admitted` | The prompt hook recorded a user input |
 | `package.updated` | A user input was appended to the package |
 | `package.snapshot` | A user input refreshed the fallback snapshot |
 | `package.fallback` | The current package had no user record, so the snapshot answered |
 | `state.restored` | Setup read the state file, or did not: `reason`, `sessions`, `reads`, `ageMinutes`, `ttlMinutes` |
+| `data.home` | Setup stated where the audit trail is: `hostKey`, `hostReplaced`, `homeKind`, `trailFile`, `maxBytes`, `keepFiles`. `ok: false` when the home did not resolve or the trail could not be opened (§5.1) |
+| `telemetry.migrated` | An older trail was continued into the data home: `from`, `into` (§5.3) |
+| `telemetry.rotated` | The live file reached its size limit and moved to `.1` (§5.2) |
+| `telemetry.unavailable` | The trail could not be written. `stage` is `mkdir`, `migrate` or `append`, with `message`. It never changes a decision (§5) |
+| `telemetry.purged` | Trails were deleted: who, why, how many files, records and bytes (§5.4). The gate does not write this one — the uninstaller does, into `<data-home>/deletions.jsonl` |
 | `delegation.observed` | A session's parent was learned, with whether the primary layer was captured |
 | `context.observed` | The context hook saw the message list |
 | `event.observed` | The event stream delivered an event |
@@ -161,7 +167,7 @@ evaluate.end
 
 The same shape covers a command that would run a script the gate cannot see — one that
 exists but could not be read, or one the command runs on another host with no local copy. A
-file the command only names is never in that set (§4.4, §5.1):
+file the command only names is never in that set (docs/how-it-works.md §4.4 and §5.1):
 
 ```
 evaluate.start
@@ -178,15 +184,26 @@ hook.registered         hook=session.prompt registered=false
 That `false` is the visible ungoverned state for one hook. The gate did not crash, and the
 operator can see that one of its inputs is missing.
 
-## 5. Where the log goes
+## 5. Where the trail goes
 
-The default sink is a file next to the plugin:
+One file per host, under a data home that belongs to no installer:
 
 ```
-<config-dir>/plugins/notnativereviewer/notnativereviewer-telemetry.jsonl
+<data-home>/data/<host>/telemetry.jsonl
 ```
 
-One JSON record on each line. The gate appends to it, so the file grows across restarts.
+One JSON record on each line. The gate appends to it, so the file grows across restarts and
+across reinstalls: the trail and the code that writes it are unrelated.
+
+The trail deliberately does not live beside the gate's own modules. It did in the first
+design, and that made the operator's only record of what the gate did a file an uninstall
+could remove: the uninstaller had to move it out of the way before deleting the directory,
+and the next install had to carry it back. Any path derived from where the code was
+installed inherits that problem. The path is now a function of two things only — the data
+home and the host — and never of the module's own location. `src/nnr/datahome.js` holds the
+rule the gate applies; `nnr-datahome.ps1` and `nnr-datahome.sh` hold the same rule for
+`install.ps1`, `uninstall.ps1`, `install.sh` and `uninstall.sh`, so no script can disagree
+with the gate about what outlives an install.
 
 Why a file and not the console: the host runs as `opencode serve --stdio`, where stdout is
 the protocol channel. A record written with `console.log` would go into the wire, and it
@@ -202,10 +219,93 @@ into a denial, or a denial into an approval.
 To read the newest records:
 
 ```sh
-tail -n 50 <config-dir>/plugins/notnativereviewer/notnativereviewer-telemetry.jsonl
+# Windows
+Get-Content "$env:LOCALAPPDATA\notnativereviewer\data\opencode\telemetry.jsonl" -Tail 50
+# POSIX
+tail -n 50 "${NNR_DATA_HOME:-$HOME/.local/share/notnativereviewer}/data/opencode/telemetry.jsonl"
 ```
 
-## 5.1 Every call is recorded
+## 5.1 The data home
+
+The home is the first of these that resolves. The operator's variable always wins, so a
+relocated data home is one answer for the gate and for all four scripts.
+
+| Order | Windows | POSIX |
+| --- | --- | --- |
+| 1 | `NNR_DATA_HOME` | `NNR_DATA_HOME` |
+| 2 | `%LOCALAPPDATA%\notnativereviewer` | `$XDG_DATA_HOME/notnativereviewer` |
+| 3 | — | `$HOME/.local/share/notnativereviewer` |
+
+Nothing is guessed when none resolves. The setup record `data.home` says `ok: false` with
+`homeKind: unresolved` and `homeMissing` naming the variables it looked for, and the records
+themselves go to `stderr`. A trail in a made-up directory would look like an audit trail.
+
+Under the home, `data/` holds the trails and nothing else belongs to the installer's
+maintenance: `install` and `uninstall` never remove it (§5.4). The home also holds
+`deletions.jsonl`, outside `data/` on purpose, because purging the trails must not be able
+to erase the evidence that they were purged.
+
+## 5.2 One file per host, and the cap
+
+`<host>` is the key the host gives: `opencode` for the OpenCode plugin, and for a DeepSeek
+Harness profile the `host` value in its attachment row — `dsh-<profile>` when the installer
+wrote the row. The key goes through the same guard in the gate and in the scripts: trimmed,
+lowercased, a first character in `[a-z0-9]`, the rest within `[a-z0-9._-]`, cut to 48
+characters. Anything else becomes `unknown-host`, and the `data.home` record says
+`hostReplaced: true`. The guard refuses rather than repairs: a script that tidied `..\evil`
+into a safe-looking name would write a trail the gate would never open, splitting one host's
+history across two directories.
+
+Two live hosts must never append to one file, which is why the key is in the path at all.
+
+The cap is by size, because one machine's trail reached 83 MB in 14 days and an unbounded
+file is a file someone eventually deletes:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `NNR_TELEMETRY_MAX_BYTES` | 16777216 | the live file's size at which it rotates; `0` never rotates |
+| `NNR_TELEMETRY_KEEP_FILES` | 8 | archives kept, named `telemetry.jsonl.1` … `.8` |
+
+At the limit the live file is renamed to `.1`, each archive shifts up one, and the name past
+the kept count is removed. The live file is renamed rather than copied, so a crash
+part-way through a rotation leaves every line on disk in one file or the other. The
+`telemetry.rotated` record names the file and the limits in force. A value that is not a
+whole number keeps the default and says so in `data.home` as `limitNote`.
+
+## 5.3 Adopting an older trail
+
+A trail found where an older design wrote it is continued in the home, not replaced. The
+candidates are the file beside the installed modules, and the sibling path an older
+uninstaller moved it to. The content is appended — streamed, never read whole into memory —
+and the source is removed only after the copy succeeds. One `telemetry.migrated` record per
+adopted file names both paths, so the trail records its own move.
+
+A candidate that cannot be adopted stays where it is and writes `telemetry.unavailable` with
+`stage: migrate`. A visible gap in a trail is better than a quiet deletion from it.
+
+## 5.4 Deleting a trail
+
+An ordinary uninstall deletes nothing here: it adopts any older trail into the home, prints
+the path it kept and how many records it holds, and says where to find it. The reload state
+file is a different object — a cache of the user's own words, install-scoped — and an
+uninstall does delete it, while an install carries it forward.
+
+The only paths that delete trails are `uninstall.ps1 -PurgeData` and
+`uninstall.sh --purge-data`. Both append one record to `<data-home>/deletions.jsonl`
+*before* removing anything, so a purge that is interrupted still leaves the evidence that it
+was attempted. The record carries the actor, the reason, and the counts and sizes of what
+went:
+
+```json
+{"ts":"2026-11-28T06:17:24Z","step":"telemetry.purged","ok":true,"v":1,
+ "data":{"actor":"uninstall.ps1 -PurgeData","reason":"operator purged the trails with the uninstaller",
+         "files":2,"records":5,"bytes":54}}
+```
+
+No trail content is ever in that record, for the same reason no content is in the trail
+(§1).
+
+## 6. Every call is recorded
 
 Every permission decision writes three records, whatever the outcome:
 
@@ -219,7 +319,7 @@ A call that the floor passes without a model call still writes all three, with r
 `floor_safe`. Thus the file accounts for every tool call, not only the calls that reached
 the reviewer.
 
-## 6. What the log proves, and what it does not
+## 7. What the log proves, and what it does not
 
 The log proves that a step ran, and it records that step's measurements.
 

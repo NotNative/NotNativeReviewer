@@ -29,55 +29,112 @@ const { ObservationStore } = core.observation;
 const { buildFileLayer } = core.files;
 const { buildDedupe } = core.dedupe;
 const { parseTtlMinutes, readPluginDirectory, readSettings, SETTINGS_FILE } = core.settings;
+const {
+  hostDirectoryName, legacyTrailPaths, resolveScopeDataHome, rotationLimits, telemetryPath,
+} = core.datahome;
+const { buildDataSink } = core.datasink;
+const { buildTrailIo } = core.datafiles;
 const { DEFAULT_TTL_MINUTES, StateFile } = core.state;
 const { VERSION } = core.version;
 
 export const id = "notnativereviewer";
 
-/** The telemetry file name, next to this module. */
-export const TELEMETRY_FILE = "notnativereviewer-telemetry.jsonl";
+/** The file name this trail used when it lived beside the modules (docs/telemetry.md §5.3). */
+export const LEGACY_TRAIL_FILE = "notnativereviewer-telemetry.jsonl";
+
+/** The step names a trail event answers to. */
+const TRAIL_EVENTS = new Map([
+  ["migrated", "TELEMETRY_MIGRATED"],
+  ["rotated", "TELEMETRY_ROTATED"],
+  ["unavailable", "TELEMETRY_UNAVAILABLE"],
+]);
 
 /**
- * The default telemetry sink.
+ * The audit trail: where it goes, and how it is bounded.
  *
- * The host runs as `opencode serve --stdio`, so stdout is the protocol channel. A record
- * written with `console.log` would go into the wire instead of a log, which loses the
- * record and risks corrupting the transport. The sink therefore writes a file next to the
- * plugin, and falls back to stderr, which no protocol uses.
+ * The path comes from the data home (`datahome.js`), never from this module's own location:
+ * the trail outlives the install, and a log inside the install directory is a log an
+ * uninstall deletes (docs/telemetry.md §5). The host runs as `opencode serve --stdio`, so
+ * stdout is the protocol channel and is never used; with no home and no filesystem the
+ * records go to stderr, which no protocol reads, and the setup record says so.
  *
- * A file needs one append per line. The layer probes for a writer the same way that
- * `files.js` probes for a reader.
- *
- * @returns {((line: string) => void) | undefined}
+ * @param {{ trailHost?: string, dataHome?: string, telemetryMaxBytes?: number, telemetryKeepFiles?: number }} options
+ * @returns {{ write: (line: string) => void, info: object, attach: (telemetry: object) => void }}
  */
-function defaultSink() {
-  const path = joinPath(readPluginDirectory(), TELEMETRY_FILE);
-  const append = detectAppend();
-  if (append) {
-    return (line) => {
-      try {
-        append(path, `${line}\n`);
-      } catch {
-        // A logging failure must not change a decision (coding-discipline.md §5).
-      }
+function createTrail(options = {}) {
+  const io = buildTrailIo(nodeFs());
+  // A named home wins over the rule, so a test can keep its records out of the operator's
+  // trail, and an operator can point one host somewhere else without a code change.
+  const named = typeof options.dataHome === "string" && options.dataHome !== "";
+  const home = named
+    ? { home: options.dataHome, kind: "option", missing: "" }
+    : resolveScopeDataHome(typeof globalThis !== "undefined" ? globalThis : {});
+  const host = hostDirectoryName(options.trailHost || "opencode");
+  const limits = rotationLimits({ maxBytes: options.telemetryMaxBytes, keepFiles: options.telemetryKeepFiles });
+  const path = telemetryPath(home.home, host.name);
+  // The trail is named relative to the home: a full Windows path is longer than the 48
+  // characters `telemetry.js` keeps as text, and a digested path answers nothing.
+  const trailFile = path === "" || !path.startsWith(home.home) ? "" : path.slice(home.home.length + 1);
+
+  let telemetry = null;
+  let sink = null;
+  if (io && path !== "") {
+    sink = buildDataSink({
+      io,
+      path,
+      maxBytes: limits.maxBytes,
+      keepFiles: limits.keepFiles,
+      legacy: legacyTrailPaths(readPluginDirectory(), LEGACY_TRAIL_FILE),
+      onEvent: (name, data) => recordTrailEvent(name, data),
+    });
+  }
+
+  return { write, info, attach };
+
+  /** One record, after the trail exists to receive it. */
+  function recordTrailEvent(name, data) {
+    if (!telemetry) return;
+    const step = TRAIL_EVENTS.get(name);
+    if (!step || !STEP[step]) return;
+    telemetry.record(STEP[step], { ok: name !== "unavailable", data: { reason: data.stage || name, detail: data.message || data.from || "" } });
+  }
+
+  /** Append one record, or say it on stderr when no trail could be opened. */
+  function write(line) {
+    if (sink) {
+      sink.write(line);
+      return;
+    }
+    if (typeof console !== "undefined" && typeof console.error === "function") {
+      console.error(`[notnativereviewer] ${line}`);
+    }
+  }
+
+  /** What the trail knows about itself, for the setup record and the status surface. */
+  function info() {
+    const status = sink ? sink.status() : { available: false, written: 0, rotations: 0, migrated: 0, failed: 0 };
+    return {
+      available: Boolean(sink && sink.available()),
+      hostKey: host.name,
+      hostReplaced: host.replaced,
+      homeKind: home.kind,
+      homeMissing: home.missing,
+      limitNote: limits.note,
+      maxBytes: limits.maxBytes,
+      keepFiles: limits.keepFiles,
+      trailFile: trailFile || relative,
+      absolutePath: path,
+      rotations: status.rotations || 0,
+      migrated: status.migrated || 0,
     };
   }
-  if (typeof console !== "undefined" && typeof console.error === "function") {
-    return (line) => console.error(`[notnativereviewer] ${line}`);
+
+  /** Let trail events reach the log they belong to. */
+  function attach(instance) {
+    telemetry = instance;
   }
-  return undefined;
 }
 
-/** Find a synchronous append-to-file writer, or null. */
-function detectAppend() {
-  const fs = nodeFs();
-  if (fs && typeof fs.appendFileSync === "function") return (path, text) => fs.appendFileSync(path, text, "utf8");
-  const scope = typeof globalThis !== "undefined" ? globalThis : {};
-  if (scope.Deno && typeof scope.Deno.writeTextFileSync === "function") {
-    return (path, text) => scope.Deno.writeTextFileSync(path, text, { append: true });
-  }
-  return null;
-}
 
 /**
  * Write the state file in one step.
@@ -135,13 +192,6 @@ function stateDirectory(options) {
   const named = options && options.stateDirectory;
   if (typeof named === "string" && named !== "") return named;
   return readPluginDirectory();
-}
-
-/** Join a directory and a file name with the separator that the directory uses. */
-function joinPath(directory, name) {
-  const base = String(directory || ".");
-  const separator = base.includes("\\") ? "\\" : "/";
-  return base.endsWith(separator) ? `${base}${name}` : `${base}${separator}${name}`;
 }
 
 /**
@@ -227,14 +277,17 @@ function mergeOptions(fromFile, fromCaller) {
  *          forceDeny?: boolean, forceAllow?: boolean }} [options]
  */
 export const setup = async (ctx, options = {}) => {
-  const telemetry = new Telemetry({ write: defaultSink() });
+  const postures = readPostures();
+  const settings = mergeOptions(postures.options, options);
+  // The trail is built with the limits in hand, and it names itself in the log it opens.
+  const trail = createTrail(settings);
+  const telemetry = new Telemetry({ write: trail.write });
+  trail.attach(telemetry);
   // `models` holds the model that each session is using, captured from the context hook
   // (D-019), so the reviewer call names the same model.
   const stores = { packages: new ReviewerPackageStore(), observations: new ObservationStore(), models: new Map() };
   // A caller may pass a file layer, so a test can supply known file content.
   const fileLayer = options.fsProvider ? buildFileLayer({ fsProvider: options.fsProvider }) : buildFileLayer();
-  const postures = readPostures();
-  const settings = mergeOptions(postures.options, options);
   // One review per tool call, though the host can send a call through two hooks (§3.2).
   const seen = buildDedupe();
   // The package and the ledger survive a reload until the user speaks again (§5.6). An
@@ -270,6 +323,23 @@ export const setup = async (ctx, options = {}) => {
     });
   }
 
+  // Where the audit trail is, in the operator's own terms. A trail that could not be opened
+  // is stated here rather than left to be inferred from an empty file list (§5, docs/telemetry.md).
+  const trailInfo = trail.info();
+  telemetry.record(STEP.DATA_HOME, {
+    ok: trailInfo.available,
+    data: {
+      hostKey: trailInfo.hostKey,
+      hostReplaced: trailInfo.hostReplaced,
+      homeKind: trailInfo.homeKind,
+      homeMissing: trailInfo.homeMissing,
+      trailFile: trailInfo.trailFile,
+      maxBytes: trailInfo.maxBytes,
+      keepFiles: trailInfo.keepFiles,
+      limitNote: trailInfo.limitNote,
+    },
+  });
+
   for (const error of postures.errors) {
     telemetry.record(STEP.UNGOVERNED, { ok: false, data: { setting: SETTINGS_FILE, error } });
   }
@@ -295,7 +365,7 @@ export const setup = async (ctx, options = {}) => {
   });
 
   // Exposed for a diagnostic: the gate's own record of the host context, not a public API.
-  ctx.notnativereviewer = { telemetry, stores, context: ctx };
+  ctx.notnativereviewer = { telemetry, stores, context: ctx, trail: trailInfo };
   // Temporary probe (version 20261117-2): dump the host context once, at setup.
   // It must not delay setup, so a host call behind it is left to settle on its own.
   registerProbe(ctx, telemetry).catch(() => {});

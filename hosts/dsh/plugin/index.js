@@ -309,6 +309,13 @@ function recordSessionEvent(deps, session, event) {
     if (source && source.kind === "model" && source.provider && source.model) {
       deps.stores.models.set(sessionID, { provider: String(source.provider), model: String(source.model) });
     }
+    // What the agent said is the reason for the calls that follow, and the only place it is
+    // stated. It is kept here as evidence for the reviewer and nowhere else: never in the
+    // package, never in the state file (src/nnr/rationale.js).
+    const text = message ? textOf(message.content) : "";
+    if (text.trim() !== "" && deps.stores.rationales) {
+      deps.stores.rationales.set(sessionID, { text, messageID: String(message.id || "") });
+    }
     return;
   }
   if (event.type !== "user/message") return;
@@ -349,7 +356,15 @@ export function apply(ctx, config = {}) {
   }
   const telemetry = new Telemetry({ write: trail.write });
   trail.attach(telemetry);
-  const stores = { packages: new ReviewerPackageStore(), observations: new ObservationStore(), models: new Map() };
+  const stores = {
+    packages: new ReviewerPackageStore(),
+    observations: new ObservationStore(),
+    models: new Map(),
+    // The newest assistant message per session: the agent's stated reason for the next call.
+    // Bounded by the host's session count, and never persisted — a rationale from an earlier
+    // run is a sentence nobody can check (src/nnr/rationale.js).
+    rationales: new Map(),
+  };
   const state = new StateFile({
     directory: readPluginDirectory(),
     ttlMs: null,
@@ -366,6 +381,7 @@ export function apply(ctx, config = {}) {
     seen: buildDedupe(),
     fileLayer: buildFileLayer(),
     callerFactory,
+    readRationale: (exec) => stores.rationales.get(sessionIdOf(exec)) || null,
   };
 
   telemetry.record(STEP.SETUP, {

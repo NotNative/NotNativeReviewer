@@ -106,6 +106,7 @@ The installed directory holds the adapter files and the core:
 | `nnr/questions.js` | Question and page answers, appended to the package |
 | `nnr/grammar.js` | Decision grammar and failure posture |
 | `nnr/reviewer.js` | Reviewer prompt and model call |
+| `nnr/rationale.js` | The agent's stated reason for a call: evidence, never authority |
 | `nnr/payload.js` | Reads the file content a call will write or run |
 | `nnr/ledger.js` | The read-before-write check |
 | `nnr/dedupe.js` | One review per tool call |

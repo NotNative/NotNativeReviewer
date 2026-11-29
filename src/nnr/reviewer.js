@@ -13,6 +13,7 @@
  */
 
 import { byteLength } from "./bytes.js";
+import { appendRationale } from "./rationale.js";
 
 /**
  * The deadline for one reviewer call, in milliseconds.
@@ -93,11 +94,16 @@ const DELEGATED_POLICY = [
 ];
 
 /**
- * Build the reviewer request: policy, conversation, call payload, and the call.
+ * Build the reviewer request: policy, conversation, the agent's stated reason, call payload,
+ * and the call.
  *
  * A delegated session carries two layers. `packageItems` is the task that another agent
  * gave this session; `primaryItems` is the conversation that delegated it, which is the
  * user's authority.
+ *
+ * `rationale` is the agent's own words for this call, already through `acceptRationale`. It
+ * sits between the conversation and the call, under a heading that says it is a claim and
+ * not an instruction, and it is never an anchor.
  *
  * @param {{
  *   packageItems: readonly object[],
@@ -106,6 +112,7 @@ const DELEGATED_POLICY = [
  *   primaryItems?: readonly object[],
  *   primaryLatestUserID?: string | null,
  *   primaryAnchors?: readonly string[],
+ *   rationale?: object | null,
  *   payloadExcerpt?: string,
  *   call: object,
  *   classification: object,
@@ -138,6 +145,7 @@ export function buildReviewerRequest(input) {
     appendConversation(lines, input.packageItems, input.latestUserID);
   }
 
+  appendRationale(lines, input.rationale);
   appendPayload(lines, input.payloadExcerpt);
   appendCall(lines, input.call, input.classification);
 

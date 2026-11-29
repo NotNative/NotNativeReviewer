@@ -40,6 +40,28 @@ export function trimToBytes(text, limit) {
 }
 
 /**
+ * Keep the end of a string within a byte budget, without splitting a character.
+ *
+ * The tail, not the head: an agent states its plan at the end of a preamble ("… so I should
+ * also update the docs"), so trimming the beginning keeps the sentence that matters.
+ *
+ * @returns {string} the retained text, or the text unchanged when it fits
+ */
+export function trimTailToBytes(text, limit) {
+  if (byteLength(text) <= limit) return text;
+  const chars = Array.from(text);
+  let out = "";
+  let used = 0;
+  for (let index = chars.length - 1; index >= 0; index -= 1) {
+    const size = byteLength(chars[index]);
+    if (used + size > limit) break;
+    out = chars[index] + out;
+    used += size;
+  }
+  return out;
+}
+
+/**
  * Trim a string to a byte budget and report whether it was trimmed.
  * @returns {{ text: string, truncated: boolean }}
  */

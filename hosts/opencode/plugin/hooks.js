@@ -6,6 +6,7 @@
  * the host surface shows as partially ungoverned. The core arrives through `core.js`.
  */
 import { loadCore } from "./core.js";
+import { registerEvents, registerEventsTwoArgument } from "./events.js";
 const core = await loadCore();
 const { digest, STEP } = core.telemetry;
 const { runEvaluation } = core.evaluate;
@@ -16,6 +17,19 @@ const { recordQuestionReply, recordRenderAnswer, recordQuestionToolResult, recor
 
 /** How many sessions' models to remember. Bounded, because sessions may never end. */
 const MAX_REMEMBERED_MODELS = 256;
+
+/**
+ * Register the event stream.
+ *
+ * The stream carries the agent's text as it streams, which is the only moment a rationale
+ * is readable before the call it explains (events.js). OpenCode's `subscribe(opts, handler)`
+ * is three arguments; a host that takes only a handler gets the fallback. Registration
+ * failing quietly would leave every call reviewed without the agent's stated reason, so the
+ * result is returned and recorded as hook registration like every other surface.
+ */
+function registerEventStream(ctx, deps) {
+  return registerEvents(ctx, deps) || registerEventsTwoArgument(ctx, deps);
+}
 
 /**
  * Register every hook that the host provides, and record each result.
@@ -32,7 +46,7 @@ export function registerHooks(ctx, deps) {
     ["session.prompt", () => registerPrompt(ctx, deps)],
     ["session.context", () => registerContext(ctx, deps)],
     ["tool.execute.after", () => registerToolAfter(ctx, deps)],
-    ["event.subscribe", () => registerEvents(ctx, deps)],
+    ["event.subscribe", () => registerEventStream(ctx, deps)],
   ];
 
   const registered = [];
@@ -75,6 +89,7 @@ export function registerEvaluate(ctx, deps) {
         readFileText: (path) => deps.fileLayer.readText(path),
         options: deps.options,
         model: readSessionModel(deps, event && event.sessionID),
+        readRationale: () => (deps.rationale ? deps.rationale.latest(event && event.sessionID) : null),
       });
     } catch (error) {
       // runEvaluation fails closed, but a defect in this module must not leak an allow.
@@ -308,6 +323,7 @@ export function registerToolBefore(ctx, deps) {
         readFileText: (path) => deps.fileLayer.readText(path),
         options: deps.options,
         model: readSessionModel(deps, sessionID),
+        readRationale: () => (deps.rationale ? deps.rationale.latest(sessionID) : null),
       });
     } catch {
       throw new Error("NotNativeReviewer could not review this call, so it denied it.");
@@ -436,64 +452,4 @@ function recordChangedFile(deps, event, tool, targetPaths) {
 function isFileWriting(tool) {
   const name = String(tool || "").toLowerCase();
   return name === "write" || name === "edit" || name === "patch" || name === "multiedit";
-}
-
-/**
- * Register the event stream. Question answers join the package.
- *
- * The stream observes and records; it never forgets. A lifecycle event that arrives at the
- * wrong moment (a subagent ending, an idle parent, a reconnecting client) must not delete
- * the evidence behind a live call. Only a new user input supersedes a package, and the
- * superseded one is retained as the previous package.
- */
-export function registerEvents(ctx, deps) {
-  if (!ctx.event || typeof ctx.event.subscribe !== "function") return false;
-  try {
-    ctx.event.subscribe(
-      {
-        types: [
-          "session.created",
-          "session.updated",
-          "session.end",
-          "session.deleted",
-          "session.idle",
-          "session.status",
-          "question.replied",
-          "question.v2.replied",
-        ],
-      },
-      (event) => {
-        // A question answer is user authority, not a lifecycle event. Append it and stop.
-        if (event && typeof event.type === "string" && event.type.startsWith("question.")) {
-          try {
-            recordQuestionReply(deps, event);
-          } catch {
-            // A malformed answer must not break the event stream.
-          }
-          saveState(deps);
-          return;
-        }
-        // A created or updated session names its parent. That link is the only evidence
-        // that this session is a delegate rather than a session the user opened.
-        const info = event && event.properties && event.properties.info;
-        if (info && typeof info.id === "string" && typeof info.parentID === "string" && info.parentID !== "") {
-          const linked = deps.stores.packages.linkParent(info.id, info.parentID);
-          if (linked.linked) {
-            deps.telemetry.record(STEP.DELEGATION_OBSERVED, {
-              sessionID: info.id,
-              data: { inherited: linked.inherited, via: "event" },
-            });
-            saveState(deps);
-          }
-          return;
-        }
-        const sessionID = event && (event.sessionID || (event.properties && event.properties.sessionID));
-        if (!sessionID) return;
-        deps.telemetry.record(STEP.EVENT_OBSERVED, { sessionID, data: { eventType: event.type } });
-      },
-    );
-  } catch {
-    return false;
-  }
-  return true;
 }

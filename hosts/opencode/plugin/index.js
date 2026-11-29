@@ -21,6 +21,7 @@
 import { loadCore } from "./core.js";
 import { registerHooks } from "./hooks.js";
 import { registerProbe } from "./probe.js";
+import { createRationaleCapture } from "./rationale-capture.js";
 
 const core = await loadCore();
 const { STEP, Telemetry } = core.telemetry;
@@ -358,14 +359,18 @@ export const setup = async (ctx, options = {}) => {
     },
   });
 
-  registerHooks(ctx, { telemetry, stores, fileLayer, options: settings, seen, state });
+  // The agent's own words, captured as they stream. The context hook sees an assistant
+  // message one model request too late, so this is the only source of a reason that exists
+  // before the call it explains (src/nnr/rationale.js).
+  const rationale = createRationaleCapture();
+  registerHooks(ctx, { telemetry, stores, fileLayer, options: settings, seen, state, rationale });
 
   telemetry.record(STEP.UNGOVERNED, {
     data: { gate: "active", note: "hooks registered; the gate denies a call when the reviewer cannot decide" },
   });
 
   // Exposed for a diagnostic: the gate's own record of the host context, not a public API.
-  ctx.notnativereviewer = { telemetry, stores, context: ctx, trail: trailInfo };
+  ctx.notnativereviewer = { telemetry, stores, context: ctx, trail: trailInfo, rationale };
   // Temporary probe (version 20261117-2): dump the host context once, at setup.
   // It must not delay setup, so a host call behind it is left to settle on its own.
   registerProbe(ctx, telemetry).catch(() => {});

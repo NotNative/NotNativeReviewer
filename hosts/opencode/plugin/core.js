@@ -32,6 +32,7 @@ const CORE_MODULES = [
   ["parentLink", "parent-link.js"],
   ["payload", "payload.js"],
   ["questions", "questions.js"],
+  ["rationale", "rationale.js"],
   ["readGrammar", "read-grammar.js"],
   ["reviewer", "reviewer.js"],
   ["scriptRefs", "script-refs.js"],

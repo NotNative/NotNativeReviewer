@@ -34,6 +34,7 @@
     "nnr/parent-link.js",
     "nnr/payload.js",
     "nnr/questions.js",
+    "nnr/rationale.js",
     "nnr/read-grammar.js",
     "nnr/reviewer.js",
     "nnr/script-refs.js",

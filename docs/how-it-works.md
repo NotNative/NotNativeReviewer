@@ -282,7 +282,7 @@ this check.
 
 ## 5. What the reviewer is given
 
-The gate gives the reviewer two bounded inputs:
+The gate gives the reviewer three bounded inputs:
 
 1. **The conversation.** The user's inputs and the agent's replies, in order. User records
    are authority; agent records are evidence. Records carry a trust class:
@@ -296,7 +296,20 @@ The gate gives the reviewer two bounded inputs:
      authorise a call.
    Tool calls and tool results are not in the package. The reviewer sees what the user saw:
    the conversation, not the plumbing.
-2. **The file content for the call.** When a call writes a file or runs a script, the gate
+2. **The agent's stated reason for the call.** The agent's newest message, read as it
+   streamed, so the reviewer sees the sentence the agent wrote immediately before the call —
+   "I found an issue here, so I should update the docs". Without it a document edit that
+   follows the user's own instruction to fix a bug is indistinguishable from one nobody
+   asked for, and the reviewer denies it. With it, the reviewer can judge whether the reason
+   is aligned with the request.
+
+   It is evidence and nothing more. It is not a package record, so it cannot be cited as an
+   anchor, is never written to the state file, and does not survive a reload: an agent could
+   otherwise authorize its own next call by narrating intent. The prompt says so above the
+   text, and a trimmed message says it was trimmed. The gate reads it from the host's stream
+   at the moment of the call; the context hook sees an assistant message one model request
+   too late, and a reason that arrives after the call it explains is not a reason.
+3. **The file content for the call.** When a call writes a file or runs a script, the gate
    reads the content and puts it in front of the reviewer. The reviewer judges content, not
    a path string. This matters most for a shell call that runs a script: the gate reads the
    script, so the reviewer sees what it will do, including a network call the user did not

@@ -108,6 +108,9 @@ export async function reviewExecution(exec, deps) {
     // through these; without them a floor-safe read would throw mid-pass.
     readFileDigest: (path) => deps.fileLayer.digest(path),
     readFileText: (path) => deps.fileLayer.readText(path),
+    // The newest assistant message of this session, kept from `assistant/message` as it was
+    // appended. Evidence for the reviewer, never authority (src/nnr/rationale.js).
+    readRationale: () => (typeof deps.readRationale === "function" ? deps.readRationale(exec) : null),
   });
   return toPreToolDecision(result);
 }

@@ -24,6 +24,7 @@ import {
   validateDecision,
 } from "./grammar.js";
 import { readValidAnchors } from "./package.js";
+import { acceptRationale } from "./rationale.js";
 import { checkWriteInvariant, recordReads } from "./ledger.js";
 import { callKey } from "./dedupe.js";
 import { readPayloadExcerpt, readShellCommand, unreadableScripts } from "./payload.js";
@@ -47,6 +48,7 @@ import { STEP } from "./telemetry.js";
  *   readFileDigest: (path: string) => Promise<{ exists: boolean, digest: string | null }> | { exists: boolean, digest: string | null },
  *   readFileText: (path: string) => Promise<string> | string,
  *   options?: object,
+ *   readRationale?: () => { text?: unknown, messageID?: unknown } | null,
  * }} input
  * @returns {Promise<{ effect: string, message?: string, reason?: string }>}
  */
@@ -176,6 +178,12 @@ function recordProjection(telemetry, sessionID, projection) {
       validAnchors: projection.validAnchors.length,
       hasLatestUser: Boolean(projection.latestUserID),
       payloadExcerptBytes: byteLength(projection.payloadExcerpt || ""),
+      // Whether the reviewer was given the agent's own words for this call, and how many
+      // bytes of them. A call judged without them is a call judged on the user's request
+      // alone, which is the thing this record lets an operator count.
+      rationale: Boolean(projection.rationale),
+      rationaleBytes: projection.rationale ? byteLength(projection.rationale.text) : 0,
+      rationaleTrimmed: Boolean(projection.rationale && projection.rationale.trimmed),
       // `request` is null when the package is missing, so guard the read.
       promptBytes: projection.request ? byteLength(projection.request.prompt) : 0,
       missingPackage: Boolean(projection.missingPackage),
@@ -265,6 +273,22 @@ async function buildProjection(input, event, targetPaths, classification) {
 
   const validAnchors = [...new Set([...ownAnchors, ...primaryAnchors])];
   const payloadExcerpt = await readPayloadExcerpt(input, event, targetPaths);
+  return assembleProjection({
+    input, event, selected, primary, primaryAnchors, validAnchors, payloadExcerpt, delegated, classification,
+  });
+}
+
+/**
+ * Assemble the projection once the package and the payload are settled.
+ *
+ * The agent's stated reason for this call is read by the host at the moment of the call. It
+ * is evidence in the prompt and nowhere else: not in the package, not an anchor, and not
+ * persisted (rationale.js). A host without the surface sends nothing, and the record says so
+ * rather than the reviewer inferring a reason.
+ */
+function assembleProjection(parts) {
+  const { input, event, selected, primary, primaryAnchors, validAnchors, payloadExcerpt, delegated, classification } = parts;
+  const rationale = readRationale(input);
 
   const request = buildReviewerRequest({
     packageItems: selected.items,
@@ -273,6 +297,7 @@ async function buildProjection(input, event, targetPaths, classification) {
     primaryItems: delegated ? primary.items : [],
     primaryLatestUserID: delegated ? primary.latestUserID : null,
     primaryAnchors: delegated ? primaryAnchors : [],
+    rationale,
     payloadExcerpt,
     call: event,
     classification,
@@ -286,12 +311,28 @@ async function buildProjection(input, event, targetPaths, classification) {
     validAnchors,
     requiredAnchors: delegated ? primaryAnchors : [],
     primaryItems: delegated ? primary.items : [],
+    rationale,
     payloadExcerpt,
     request,
     packageMetadata: selected.metadata,
     source: selected.source,
     delegated,
   };
+}
+
+/**
+ * Ask the host for the agent's stated reason, and accept only a well-shaped answer.
+ *
+ * A host adapter may throw or return nonsense; neither can fail a call for review. A
+ * rationale that cannot be read is no rationale, and the projection states that it had none.
+ */
+function readRationale(input) {
+  if (typeof input.readRationale !== "function") return null;
+  try {
+    return acceptRationale(input.readRationale());
+  } catch {
+    return null;
+  }
 }
 
 /**

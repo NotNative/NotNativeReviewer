@@ -71,7 +71,7 @@ The step list is closed. A step outside the list is a defect and is recorded as
 | `event.observed` | The event stream delivered an event |
 | `evaluate.start` | A permission evaluation began |
 | `floor.classified` | The call was classified |
-| `projection.built` | The reviewer request was assembled |
+| `projection.built` | The reviewer request was assembled. `rationale` says whether the agent's stated reason for this call was in it, with its `rationaleBytes` and whether it was `rationaleTrimmed` (docs/how-it-works.md §5) |
 | `reviewer.called` | A reviewer call began |
 | `reviewer.answered` | A reviewer call returned, timed out, or failed. A failure carries its cause in `message` and `message2` — the sanitiser caps a string at 48 characters, so a long cause arrives in two readable fields. On a host whose reviewer model is resolved per conversation, `evaluate.end` names the resolved `reviewerModel`, which distinguishes a live selection from the configured fallback. |
 | `decision.validated` | A decision was parsed and validated |

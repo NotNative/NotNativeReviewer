@@ -1,6 +1,6 @@
 {
   "name": "notnativereviewer",
-  "version": "20261117-8",
+  "version": "20261128-1",
   "description": "Turn-scoped tool-use permission reviewer for the DeepSeek Harness. Reviews tool calls at tools/pre-execute against the user's intent.",
   "type": "module",
   "main": "index.js",

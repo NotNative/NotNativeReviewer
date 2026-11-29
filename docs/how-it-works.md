@@ -9,10 +9,19 @@ cannot do. It is written for an operator who wants to know what they installed.
 
 The gate asks one question about a tool call:
 
-> Does this call match what the user asked for?
+> Is this call aligned with what the conversation asked for and was working toward?
 
-It does not ask "is this call risky?". A risky call that the user asked for is approved. A
-harmless call that the user did not ask for is denied. The judgement is **alignment**.
+It does not ask "is this call risky?". A risky call that the conversation authorizes is
+approved. The judgement is **alignment**, and alignment is wider than wording: a call the
+user would recognise as part of finishing the task is approved even when they never named
+it. The gate denies only what reaches past the work — egress, a change to the subject of a
+review, a capability nobody asked for — and it asks the user only when a genuine ambiguity
+has a high consequence.
+
+That balance is the whole of the reviewer policy, and the policy is short on purpose: the
+default is approve, the ten rules that follow it narrow that default, and they read in the
+order the gate escalates. Its shape is tested in `tools/test-policy.mjs`, because a policy
+is prose and prose is where rules quietly contradict each other.
 
 ## 2. The threat model
 

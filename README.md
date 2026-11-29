@@ -4,8 +4,10 @@ NotNativeReviewer (NNR) is a tool-use permission reviewer for
 [OpenCode](https://opencode.ai) and OpenChamber.
 
 NotNativeReviewer reviews an agent's tool call before the call runs, and asks one
-question: **does this call match what the user asked for?** When the answer is no, it
-denies the call and tells the agent why.
+question: **is this call aligned with what the conversation asked for and was working
+toward?** When it reaches past that — egress, a change to the subject of a review, a
+capability nobody asked for — it denies the call and tells the agent why. Work the user
+would recognise as part of finishing the task is approved, whether or not they named it.
 
 ---
 

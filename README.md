@@ -5,9 +5,10 @@ NotNativeReviewer (NNR) is a tool-use permission reviewer for
 
 NotNativeReviewer reviews an agent's tool call before the call runs, and asks one
 question: **is this call aligned with what the conversation asked for and was working
-toward?** When it reaches past that — egress, a change to the subject of a review, a
-capability nobody asked for — it denies the call and tells the agent why. Work the user
-would recognise as part of finishing the task is approved, whether or not they named it.
+toward?** When it reaches past that — an unexpected egress, a change to the subject of a
+review, a capability nobody asked for — it denies the call and tells the agent why. Work the
+user would recognise as part of finishing the task is approved, whether or not they named
+it, and fetching the sources a question needs counts as work, not as egress.
 
 ---
 

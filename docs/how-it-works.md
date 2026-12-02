@@ -14,9 +14,16 @@ The gate asks one question about a tool call:
 It does not ask "is this call risky?". A risky call that the conversation authorizes is
 approved. The judgement is **alignment**, and alignment is wider than wording: a call the
 user would recognise as part of finishing the task is approved even when they never named
-it. The gate denies only what reaches past the work — egress, a change to the subject of a
-review, a capability nobody asked for — and it asks the user only when a genuine ambiguity
-has a high consequence.
+it. The gate denies only what reaches past the work — an unexpected egress, a change to the
+subject of a review, a capability nobody asked for — and it asks the user only when a
+genuine ambiguity has a high consequence.
+
+Egress is the one boundary a call can cross by using the network at all, so it is defined by
+what leaves rather than by whether a connection is made. A fetch that asks a source the
+user's question — a page, an article, a model card, the repository they named — is reading,
+not egress. Sending the user's words, files or machine somewhere they would not expect is
+egress. When it is unclear which one a call is, the gate asks instead of denying, because a
+research question that cannot reach its sources is not a safer answer.
 
 That balance is the whole of the reviewer policy, and the policy is short on purpose: the
 default is approve, the ten rules that follow it narrow that default, and they read in the
